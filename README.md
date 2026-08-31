@@ -1,7 +1,5 @@
 # ard-kit
 
-[![selfcheck](https://github.com/ameobius-ai/ard-kit/actions/workflows/selfcheck.yml/badge.svg)](https://github.com/ameobius-ai/ard-kit/actions/workflows/selfcheck.yml)
-
 Self-hosted [Agentic Resource Discovery (ARD)](https://agenticresourcediscovery.org/)
 for local and private resources: catalog your own scripts/tools into an
 `ai-catalog.json`, then serve it through the two surfaces the spec defines —
