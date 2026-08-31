@@ -1,0 +1,41 @@
+# Security Policy
+
+## Scope and trust model
+
+ard-kit indexes **local, operator-curated directories** and proposes — never
+executes — commands. The security boundary is the user account running it:
+
+- The HTTP registry binds to `127.0.0.1` by default and has no TLS. Do **not**
+  bind it to a non-loopback interface or tunnel it; put a hardened reverse
+  proxy in front if remote access is ever required.
+- `/health` is intentionally unauthenticated (liveness only).
+- Federation (`--upstreams`) is **opt-in**. Enabling it sends every search
+  query to the configured peers; only add peers you trust.
+- The MCP front (`mcp_server.py`) is stdio JSON-RPC: one process per client,
+  no listening socket, no shared state.
+
+## Known limitations (by design, not bugs)
+
+- Catalog entries carry **execution-shaped strings** (`metadata.invoke`,
+  inspect sidecar). Paths are shell-quoted (`shlex.quote`) and symlinked
+  files inside the scan root are skipped — but a catalog is only as
+  trustworthy as the directory you point it at. Scan curated trees only.
+- Docstrings and skill frontmatter are indexed verbatim. A malicious file in
+  the scanned tree can inject misleading text into agent context. This is
+  inherent to indexing; treat catalog content as untrusted input on the
+  consumer side (agents should show inspect output to a human before
+  running anything).
+- The scanner reads file **metadata** (paths, docstrings, argparse help,
+  frontmatter). It never executes scanned files.
+
+## Supply chain
+
+- Runtime: Python 3.10+ standard library only — zero third-party imports.
+- CI downloads the official conformance CLI pinned by SHA-256
+  (`.gitlab-ci.yml`).
+
+## Reporting
+
+Open a confidential issue on
+<https://gitlab.com/ameobius-ai/ard-kit/-/issues> or contact the maintainer
+through the GitLab profile.

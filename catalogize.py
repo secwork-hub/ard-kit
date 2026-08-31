@@ -25,6 +25,7 @@ import ast
 import json
 import os
 import re
+import shlex
 import sys
 import tempfile
 import textwrap
@@ -305,6 +306,9 @@ def _skipped(filepath: Path) -> bool:
     """Shared scan filter: not a file, excluded dir, or name/size skip."""
     return (
         not filepath.is_file()
+        # a symlink inside the scan root must not drag external content
+        # (paths/descriptions) into the public catalog
+        or filepath.is_symlink()
         # rglob matches directories named like the pattern too.
         or any(part in SKIP_DIRS for part in filepath.parts)
         or _should_skip(filepath)
@@ -357,7 +361,7 @@ def _script_entry(
         **({"representativeQueries": rq} if len(rq) >= 2 else {}),
         "metadata": {
             "keywords": ", ".join(keywords),
-            "invoke": f"{interpreter} {rel}",
+            "invoke": f"{interpreter} {shlex.quote(str(rel))}",
             "path": str(rel),
             "workspace": str(root),
             "docstring": docstring[:500] if docstring else "",
@@ -434,7 +438,11 @@ def catalog_directory(
         # Not _skipped(): the 100-byte junk floor is for scripts — a real
         # one-server client config is routinely ~70 bytes. JSON parsing plus
         # the mcpServers lookup is the validity filter here.
-        if not filepath.is_file() or any(part in SKIP_DIRS for part in filepath.parts):
+        if (
+            not filepath.is_file()
+            or filepath.is_symlink()
+            or any(part in SKIP_DIRS for part in filepath.parts)
+        ):
             continue
         try:
             data = json.loads(
@@ -452,9 +460,10 @@ def catalog_directory(
                 continue
             mcp_args = cfg.get("args")
             cmd = " ".join(
-                [str(cfg.get("command", ""))]
+                shlex.quote(str(p))
+                for p in [cfg.get("command", "")]
                 + [
-                    str(a)
+                    a
                     # guard: a string args value would char-iterate
                     for a in (mcp_args if isinstance(mcp_args, list) else [])
                 ]
@@ -520,14 +529,14 @@ def catalog_directory(
             **({"representativeQueries": rq} if len(rq) >= 2 else {}),
             "metadata": {
                 "keywords": ", ".join(keywords),
-                "invoke": f"cat {rel / 'SKILL.md'}",
+                "invoke": f"cat {shlex.quote(str(rel / 'SKILL.md'))}",
                 "path": str(rel / "SKILL.md"),
                 "workspace": str(root),
                 "docstring": desc_full[:500],
             },
         })
         schemas[identifier] = {
-            "invoke": f"cat {rel / 'SKILL.md'}",
+            "invoke": f"cat {shlex.quote(str(rel / 'SKILL.md'))}",
             "description": desc,
             "arguments": [],
         }

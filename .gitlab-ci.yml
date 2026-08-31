@@ -10,6 +10,8 @@ selfcheck:
     - python3 selfcheck.py
     - curl -fsSL -o /tmp/conformance-test
       https://raw.githubusercontent.com/ards-project/ard-spec/main/conformance/bin/conformance-test
+    # supply-chain pin: only the hash-verified conformance CLI runs
+    - echo "8fc392255c3d13a73fb57b1829cd559f635d13f32bbe809287dde3dd3cce70f2  /tmp/conformance-test" | sha256sum -c -
     - |
       python3 - <<'PY'
       import subprocess, sys, tempfile

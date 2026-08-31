@@ -115,6 +115,18 @@ def main() -> int:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(body, encoding="utf-8")
 
+        # Audit-hardening probes: a symlink pointing outside the scan root
+        # must be skipped entirely, and a metacharacter filename must come
+        # back shell-quoted in the proposed invoke command.
+        outside = root / "outside_secret.py"
+        outside.write_text('"""External secret probe."""\n', encoding="utf-8")
+        (scripts / "link_probe.py").symlink_to(outside)
+        (scripts / "weird; name.py").write_text(
+            '"""Weird filename probe: metacharacters must be quoted."""\n'
+            "# pad past the 100-byte junk floor so the scanner indexes it\n"
+            * 3, encoding="utf-8"
+        )
+
         # 1. catalogize
         out = root / "ai-catalog.json"
         r = subprocess.run(
@@ -127,7 +139,7 @@ def main() -> int:
 
         # 2. schema conformance (official ai-catalog.schema.json rules)
         assert set(catalog) == {"specVersion", "host", "entries"}, set(catalog)
-        assert len(catalog["entries"]) == 11, len(catalog["entries"])
+        assert len(catalog["entries"]) == 12, len(catalog["entries"])
         ids = []
         for entry in catalog["entries"]:
             assert entry["identifier"].startswith(
@@ -150,6 +162,13 @@ def main() -> int:
             ids.append(entry["identifier"])
         assert len(ids) == len(set(ids)), f"identifier collision: {ids}"
         assert any("pkg.py:helper_tool" in i for i in ids), ids
+        # symlinked probe never enters the catalog (no path, no description)
+        assert not any(
+            "link_probe" in i or "outside_secret" in i for i in ids
+        ), ids
+        # metacharacter filename is shell-quoted in the proposed command
+        weird = next(e for e in catalog["entries"] if "weird" in e["identifier"])
+        assert weird["metadata"]["invoke"] == "python3 'scripts/weird; name.py'", weird
 
         # 2a. skill + shell + mcp entries: types, invokes, folded description
         by_id = {e["identifier"]: e for e in catalog["entries"]}
