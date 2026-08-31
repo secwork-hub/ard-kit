@@ -375,9 +375,48 @@ def main() -> int:
         assert json.loads(urllib.request.urlopen(ok).read())["specVersion"] == "1.0"
         server2.shutdown()
 
+        # 6. MCP front: same catalog, stdio JSON-RPC instead of HTTP
+        from mcp_server import call_tool, handle_request
+
+        init = handle_request(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+             "params": {"protocolVersion": "2025-03-26"}},
+            out,
+        )
+        # the client's protocol version is echoed, not overruled
+        assert init["result"]["protocolVersion"] == "2025-03-26", init
+        # a notification gets no reply at all, not an empty one
+        assert handle_request(
+            {"jsonrpc": "2.0", "method": "notifications/initialized"}, out
+        ) is None
+        listed = handle_request(
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, out
+        )
+        names = [t["name"] for t in listed["result"]["tools"]]
+        assert names == ["ard_search", "ard_inspect"], names
+        unknown = handle_request({"jsonrpc": "2.0", "id": 3, "method": "nope"}, out)
+        assert unknown["error"]["code"] == -32601, unknown
+
+        found = json.loads(
+            call_tool("ard_search", {"text": "enumerate subdomains"}, out)[
+                "content"][0]["text"]
+        )
+        assert found["results"][0]["identifier"] == scan_id, found
+        # summaries only: no invoke command leaks into a search result
+        assert set(found["results"][0]) == {
+            "identifier", "displayName", "description", "type", "score"
+        }, found["results"][0]
+        got = call_tool("ard_inspect", {"identifier": scan_id}, out)
+        assert got["isError"] is False, got
+        assert json.loads(got["content"][0]["text"])[
+            "arguments"][0]["name"] == "domain", got
+        # unknown identifier and unknown tool are tool errors, not crashes
+        assert call_tool("ard_inspect", {"identifier": "urn:air:nope"}, out)["isError"]
+        assert call_tool("ard_nope", {}, out)["isError"]
+
     print(
         "selfcheck OK: catalogize -> urn:air entries (py/sh/skill/mcp) + inspect sidecar, "
-        "ranking, manifest advert, explore 501, /inspect, bearer auth"
+        "ranking, manifest advert, explore 501, /inspect, bearer auth, MCP front"
     )
     return 0
 

@@ -28,6 +28,7 @@ spec. The original registry server code was lost in a workspace cleanup;
 |------|------|
 | `catalogize.py` | Scans directories for `.py`/`.sh` scripts (AST docstrings, argparse flags, shell header comments), `SKILL.md` agent skills (YAML frontmatter → `text/markdown; profile="urn:air:agent-skills"` entries) and `.mcp.json` MCP client configs (→ `application/mcp-server-card+json` per server; env values never cataloged), emits ARD entries into `ai-catalog.json` plus an `ai-catalog.inspect.json` invoke-schema sidecar. Stdlib only. |
 | `registry.py` | Minimal HTTP registry: serves the manifest and `POST /search` (token-overlap ranking), `POST /explore` (501 opt-out), optional `--upstreams` federation fan-out, `GET /inspect` over the sidecar, optional `--token` bearer auth. Stdlib only. |
+| `mcp_server.py` | MCP stdio front over the same catalog: `ard_search` (ranked summaries) and `ard_inspect` (invoke command + CLI arguments) as MCP tools, so an editor mounts a command instead of being handed a URL. Stdlib only. |
 | `selfcheck.py` | End-to-end pipeline check: catalogize a temp dir, run search, assert ranking. |
 | `systemd/ard-registry.service` | Unit template for running the registry as a user service. |
 
@@ -110,6 +111,36 @@ Self-check the whole pipeline:
 ```bash
 python3 selfcheck.py
 ```
+
+## MCP front
+
+The registry is HTTP, which means something has to hand the agent a URL
+first. Editors that speak MCP mount a command instead, so the same catalog
+is also served over stdio — no server to start, no port, no token:
+
+```json
+{
+  "mcpServers": {
+    "ard": {
+      "command": "python3",
+      "args": ["/path/to/ard-kit/mcp_server.py",
+               "--catalog", "/path/to/ai-catalog.json"]
+    }
+  }
+}
+```
+
+Two tools, the same discover → inspect → run contract:
+
+| Tool | Returns |
+|------|---------|
+| `ard_search` | Ranked summaries (`identifier`, `displayName`, `description`, `type`, `score`) for an intent, optionally filtered by media type. |
+| `ard_inspect` | The invoke command and parsed CLI arguments for one `urn:air:` identifier. |
+
+Search deliberately returns summaries only: the invoke schema arrives once,
+for the single entry the agent actually runs. The catalog is re-read per
+call, so re-running `catalogize.py` is picked up without a restart, and the
+host owns the process lifetime — the server exits when stdin closes.
 
 ## Entry shape
 
