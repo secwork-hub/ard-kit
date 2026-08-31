@@ -79,11 +79,18 @@ def _shorten(text: str) -> str:
     return first_line[:120]
 
 
+def _join_block(style: str, block: list[str]) -> str:
+    joiner = "\n" if style and style[0] == "|" else " "
+    return joiner.join(b for b in block if b).strip()
+
+
 def _frontmatter(text: str) -> dict[str, str]:
     """Top-level scalar keys from YAML frontmatter.
 
-    ponytail: single-line values only (name/description in the wild are
-    single-line); swap in a real YAML parser if folded scalars show up.
+    Handles single-line scalars, folded/literal blocks (>, |) and indented
+    continuations. ponytail: subset YAML — anchors, flow collections and
+    multiline quoted scalars need a real parser; not seen in skill
+    frontmatter in the wild.
     """
     first, _, rest = text.partition("\n")
     if first.strip() != "---":
@@ -92,11 +99,28 @@ def _frontmatter(text: str) -> dict[str, str]:
     if end == -1:
         return {}
     fm: dict[str, str] = {}
+    key: str | None = None
+    style = " "
+    block: list[str] = []
     for line in rest[:end].split("\n"):
-        if not line or line[0] in " \t#" or ":" not in line:
-            continue
-        key, _, value = line.partition(":")
-        fm[key.strip()] = value.strip().strip("\"'")
+        if (
+            line
+            and line[0] not in " \t"
+            and not line.startswith("#")
+            and ":" in line
+        ):
+            if key is not None:
+                fm[key] = _join_block(style, block)
+            new_key, _, value = line.partition(":")
+            key, value = new_key.strip(), value.strip()
+            if value and value[0] in ">|":  # folded/literal block scalar
+                style, block = value, []
+            else:
+                style, block = " ", [value.strip("\"'")] if value else []
+        elif key is not None and line.strip():
+            block.append(line.strip())
+    if key is not None:
+        fm[key] = _join_block(style, block)
     return fm
 
 
@@ -254,11 +278,14 @@ def _should_skip(filepath: Path) -> bool:
 
 
 def _make_identifier(
-    filepath: Path, root: Path, domain: str, namespace: str = "script"
+    filepath: Path, root: Path, domain: str, namespace: str = "script",
+    keep_suffix: bool = False,
 ) -> str:
     """Generate a stable URN identifier from file path.
 
     ARD v0.91 Appendix C form: urn:air:<publisher>:<namespace>:<name>.
+    keep_suffix keeps the extension (".sh") so foo.py and foo.sh in one
+    directory don't collide into one identifier.
     """
     try:
         rel = filepath.relative_to(root)
@@ -267,7 +294,7 @@ def _make_identifier(
     # URL-safe segments so identifiers survive raw query-string interpolation.
     # Empty parts (path == root itself) fall back to a fixed segment.
     slug = ":".join(
-        _SLUG_SAFE.sub("_", p) for p in rel.with_suffix("").parts
+        _SLUG_SAFE.sub("_", p) for p in (rel if keep_suffix else rel.with_suffix("")).parts
     ) or "top"
     return f"urn:air:{domain}:{namespace}:{slug}"
 
@@ -290,6 +317,7 @@ def _script_entry(
     keywords: list[str],
     docstring: str,
     interpreter: str,
+    keep_suffix: bool = False,
 ) -> dict[str, Any]:
     """Entry dict shared by .py and .sh scripts."""
     rel = filepath.relative_to(root) if filepath.is_relative_to(root) else filepath
@@ -301,7 +329,7 @@ def _script_entry(
         rq = (rq + [w for w in filepath.stem.split("_") if w and w not in rq])[:5]
     return {
         "@context": "https://agenticresourcediscovery.org/context/v1",
-        "identifier": _make_identifier(filepath, root, domain),
+        "identifier": _make_identifier(filepath, root, domain, keep_suffix=keep_suffix),
         "displayName": filepath.stem,
         "description": short_desc,
         "type": ENTRY_TYPE,
@@ -373,6 +401,7 @@ def catalog_directory(
         entry = _script_entry(
             filepath, root, domain, short_desc,
             _extract_keywords(docstring, filepath), docstring, "bash",
+            keep_suffix=True,  # foo.sh vs foo.py: distinct identifiers
         )
         entries.append(entry)
         schemas[entry["identifier"]] = {
@@ -380,6 +409,57 @@ def catalog_directory(
             "description": short_desc,
             "arguments": [],
         }
+
+    # MCP servers: .mcp.json client configs (Cursor/Claude/Qoder shape),
+    # one entry per mcpServers key. env values are deliberately not
+    # cataloged — .mcp.json may carry secrets there.
+    for filepath in sorted(scan_dir.rglob(".mcp.json")):
+        if _skipped(filepath):
+            continue
+        try:
+            servers = json.loads(
+                filepath.read_text(encoding="utf-8", errors="replace")
+            ).get("mcpServers", {})
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(servers, dict):
+            continue
+        for name, cfg in servers.items():
+            if not isinstance(cfg, dict):
+                continue
+            cmd = " ".join(
+                [str(cfg.get("command", ""))]
+                + [str(a) for a in cfg.get("args", [])]
+            ).strip()
+            server_url = str(cfg.get("url", "")).strip()
+            desc = f"MCP server {name} ({'http' if server_url else 'stdio'})."
+            identifier = _make_identifier(
+                filepath.parent / f"{name}.mcp", root, domain, "mcp"
+            )
+            invoke = cmd or server_url
+            entries.append({
+                "@context": "https://agenticresourcediscovery.org/context/v1",
+                "identifier": identifier,
+                "displayName": name,
+                "description": desc,
+                "type": "application/mcp-server+json",
+                "url": server_url or f"file://{filepath}",
+                "tags": ["mcp", *name.lower().replace("-", " ").split()][:10],
+                "aliases": [name],
+                "representativeQueries": [desc, name, f"mcp {name}"][:5],
+                "metadata": {
+                    "keywords": f"mcp, {name}",
+                    "invoke": invoke,
+                    "path": str(filepath),
+                    "workspace": str(root),
+                    "docstring": "",
+                },
+            })
+            schemas[identifier] = {
+                "invoke": invoke,
+                "description": desc,
+                "arguments": [],
+            }
 
     # Agent skills: SKILL.md frontmatter; "invoked" by reading the file.
     for filepath in sorted(scan_dir.rglob("SKILL.md")):

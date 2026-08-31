@@ -1,6 +1,6 @@
 {
   "name": "ard-kit",
-  "version": "0.9.2",
+  "version": "0.9.3",
   "displayName": "ARD Kit — Agentic Resource Discovery",
   "description": "Discover, inspect and run local tool catalogs through an ARD v0.91 registry: stateless ranked search, per-URN inspection, and a catalogizer that indexes script directories. Query your tool catalog before writing new tooling.",
   "author": {

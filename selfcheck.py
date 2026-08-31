@@ -51,10 +51,13 @@ SAMPLES = {
         "    raise SystemExit(main())\n"
     ),
     # Agent skill: frontmatter name/description, invoked by reading.
+    # description uses a folded block (>-) — the shape real skills ship.
     "my-skill/SKILL.md": (
         "---\n"
         "name: deploy-hermes\n"
-        "description: Deploys the hermes gateway stack with rollback and health checks.\n"
+        "description: >-\n"
+        "  Deploys the hermes gateway stack with rollback\n"
+        "  and health checks.\n"
         "---\n"
         "# Deploy hermes\n"
         "Read the runbook, then restart the units.\n"
@@ -66,6 +69,28 @@ SAMPLES = {
         "# Usage: rotate_certs.sh --domain example.com\n"
         "set -euo pipefail\n"
         'echo "rotating"\n'
+    ),
+    # Same stem as a .py below: identifiers must not collide.
+    "dupe_tool.py": (
+        '"""Duplicate-stem python tool used to guard identifier collisions."""\n'
+        "# Long enough to clear the 100-byte junk filter.\n"
+        "import sys\n"
+        'print("py", sys.argv[1:])\n'
+    ),
+    "dupe_tool.sh": (
+        "#!/usr/bin/env bash\n"
+        "# Duplicate-stem shell tool used to guard identifier collisions.\n"
+        "# Long enough to clear the 100-byte junk filter.\n"
+        'echo "sh"\n'
+    ),
+    # MCP client config: one entry per mcpServers key.
+    ".mcp.json": (
+        "{\n"
+        '  "mcpServers": {\n'
+        '    "weather": {"command": "python3", "args": ["-m", "weather_server"]},\n'
+        '    "web-check": {"url": "http://127.0.0.1:9100/mcp"}\n'
+        "  }\n"
+        "}\n"
     ),
 }
 
@@ -91,11 +116,12 @@ def main() -> int:
 
         # 2. schema conformance (official ai-catalog.schema.json rules)
         assert set(catalog) == {"specVersion", "host", "entries"}, set(catalog)
-        assert len(catalog["entries"]) == 5, len(catalog["entries"])
+        assert len(catalog["entries"]) == 9, len(catalog["entries"])
         ids = []
         for entry in catalog["entries"]:
             assert entry["identifier"].startswith(
-                ("urn:air:localhost:script:", "urn:air:localhost:skill:")
+                ("urn:air:localhost:script:", "urn:air:localhost:skill:",
+                 "urn:air:localhost:mcp:")
             ), entry
             assert entry["@context"] == "https://agenticresourcediscovery.org/context/v1"
             # spec 3.4: exactly one of url/data
@@ -112,16 +138,36 @@ def main() -> int:
         assert len(ids) == len(set(ids)), f"identifier collision: {ids}"
         assert any("pkg.py:helper_tool" in i for i in ids), ids
 
-        # 2a. skill + shell entries: type, invoke, no-argparse schema
+        # 2a. skill + shell + mcp entries: types, invokes, folded description
         by_id = {e["identifier"]: e for e in catalog["entries"]}
         skill_id = "urn:air:localhost:skill:scripts:my-skill"
         skill = by_id[skill_id]
         assert skill["type"] == "application/ai-skill", skill
         assert skill["displayName"] == "deploy-hermes", skill
+        assert skill["description"] == (
+            "Deploys the hermes gateway stack with rollback and health checks."
+        ), skill["description"]  # folded >- block joined into one line
         assert skill["metadata"]["invoke"] == "cat scripts/my-skill/SKILL.md", skill
-        sh = by_id["urn:air:localhost:script:scripts:rotate_certs"]
+        sh = by_id["urn:air:localhost:script:scripts:rotate_certs.sh"]
         assert sh["metadata"]["invoke"] == "bash scripts/rotate_certs.sh", sh
         assert sh["description"] == "Rotate station TLS certificates.", sh
+        # .sh keeps its suffix so a same-stem .py does not collide
+        assert "urn:air:localhost:script:scripts:dupe_tool" in by_id, ids
+        assert by_id["urn:air:localhost:script:scripts:dupe_tool"][
+            "metadata"]["invoke"
+        ].startswith("python3 "), by_id.get("urn:air:localhost:script:scripts:dupe_tool")
+        assert by_id["urn:air:localhost:script:scripts:dupe_tool.sh"][
+            "metadata"]["invoke"
+        ] == "bash scripts/dupe_tool.sh", by_id.get(
+            "urn:air:localhost:script:scripts:dupe_tool.sh"
+        )
+        # mcp entries: one per mcpServers key, stdio invoke / http url
+        wx = by_id["urn:air:localhost:mcp:scripts:weather"]
+        assert wx["type"] == "application/mcp-server+json", wx
+        assert wx["metadata"]["invoke"] == "python3 -m weather_server", wx
+        wc = by_id["urn:air:localhost:mcp:scripts:web-check"]
+        assert wc["url"] == "http://127.0.0.1:9100/mcp", wc
+        assert wc["description"] == "MCP server web-check (http).", wc
 
         # 2b. inspect sidecar: invoke schema from argparse add_argument calls
         sidecar = json.loads(out.with_suffix(".inspect.json").read_text())
@@ -138,7 +184,7 @@ def main() -> int:
             "description": skill["description"],
             "arguments": [],
         }, sidecar[skill_id]
-        assert sidecar["urn:air:localhost:script:scripts:rotate_certs"][
+        assert sidecar["urn:air:localhost:script:scripts:rotate_certs.sh"][
             "arguments"
         ] == [], sidecar
 
@@ -155,13 +201,18 @@ def main() -> int:
         )
         assert hits and hits[0]["displayName"] == "fetch_prices", hits
         assert search_catalog(catalog, "zzz nomatch", None, 5) == (0, [])
-        # type-filtered skill search + shell docstring search
+        # type-filtered skill search + shell docstring search + mcp search
         _, hits = search_catalog(
             catalog, "deploy hermes gateway", ["application/ai-skill"], 5,
         )
         assert hits and hits[0]["displayName"] == "deploy-hermes", hits
         _, hits = search_catalog(catalog, "rotate TLS certificates", None, 5)
         assert hits and hits[0]["displayName"] == "rotate_certs", hits
+        _, hits = search_catalog(
+            catalog, "mcp weather",
+            ["application/mcp-server+json"], 5,
+        )
+        assert hits and hits[0]["displayName"] == "weather", hits
 
         # 4. HTTP layer: manifest self-advert, explore 501, search end-to-end
         import threading
@@ -278,7 +329,7 @@ def main() -> int:
         server2.shutdown()
 
     print(
-        "selfcheck OK: catalogize -> urn:air entries (py/sh/skill) + inspect sidecar, "
+        "selfcheck OK: catalogize -> urn:air entries (py/sh/skill/mcp) + inspect sidecar, "
         "ranking, manifest advert, explore 501, /inspect, bearer auth"
     )
     return 0
