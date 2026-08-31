@@ -88,9 +88,9 @@ def _frontmatter(text: str) -> dict[str, str]:
     """Top-level scalar keys from YAML frontmatter.
 
     Handles single-line scalars, folded/literal blocks (>, |) and indented
-    continuations. ponytail: subset YAML — anchors, flow collections and
-    multiline quoted scalars need a real parser; not seen in skill
-    frontmatter in the wild.
+    continuations. ponytail: subset YAML — anchors, flow collections, list
+    values and multiline quoted scalars need a real parser; not seen in
+    skill frontmatter in the wild.
     """
     first, _, rest = text.partition("\n")
     if first.strip() != "---":
@@ -117,7 +117,9 @@ def _frontmatter(text: str) -> dict[str, str]:
                 style, block = value, []
             else:
                 style, block = " ", [value.strip("\"'")] if value else []
-        elif key is not None and line.strip():
+        elif key is not None and line.strip() and not line.startswith("#"):
+            # top-level comments are YAML comments, not block content;
+            # indented "#"-lines stay (can't tell content from comment).
             block.append(line.strip())
     if key is not None:
         fm[key] = _join_block(style, block)
@@ -414,7 +416,10 @@ def catalog_directory(
     # one entry per mcpServers key. env values are deliberately not
     # cataloged — .mcp.json may carry secrets there.
     for filepath in sorted(scan_dir.rglob(".mcp.json")):
-        if _skipped(filepath):
+        # Not _skipped(): the 100-byte junk floor is for scripts — a real
+        # one-server client config is routinely ~70 bytes. JSON parsing plus
+        # the mcpServers lookup is the validity filter here.
+        if not filepath.is_file() or any(part in SKIP_DIRS for part in filepath.parts):
             continue
         try:
             servers = json.loads(
@@ -427,9 +432,14 @@ def catalog_directory(
         for name, cfg in servers.items():
             if not isinstance(cfg, dict):
                 continue
+            mcp_args = cfg.get("args")
             cmd = " ".join(
                 [str(cfg.get("command", ""))]
-                + [str(a) for a in cfg.get("args", [])]
+                + [
+                    str(a)
+                    # guard: a string args value would char-iterate
+                    for a in (mcp_args if isinstance(mcp_args, list) else [])
+                ]
             ).strip()
             server_url = str(cfg.get("url", "")).strip()
             desc = f"MCP server {name} ({'http' if server_url else 'stdio'})."
