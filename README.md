@@ -63,11 +63,15 @@ argparse flags (404 for unknown identifiers, 501 when the sidecar is
 absent), and the run itself stays with your shell.
 
 Require a bearer token on every endpoint except `/health` when the registry
-leaves loopback:
+leaves loopback. For service deployments prefer the `ARD_REGISTRY_TOKEN`
+environment variable over `--token` — the command line is world-readable:
 
 ```bash
 python3 registry.py --catalog ai-catalog.json --port 8080 --token "$(openssl rand -hex 16)"
+# or: ARD_REGISTRY_TOKEN=<token> python3 registry.py --catalog ai-catalog.json --port 8080
 ```
+
+A token that is set but empty is rejected at startup (fail closed).
 
 Federate with peer registries — with `"federation": "auto"` (default) queries
 fan out to `--upstreams` and results merge (peer entries carry a `source`

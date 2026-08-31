@@ -164,6 +164,28 @@ def main() -> int:
             raise AssertionError("inspect should 404 on unknown identifier")
         except urllib.error.HTTPError as e:
             assert e.code == 404, e.code
+        try:
+            urllib.request.urlopen(base + "/inspect")
+            raise AssertionError("inspect should 400 without identifier")
+        except urllib.error.HTTPError as e:
+            assert e.code == 400, e.code
+
+        # 4c. inspect without a sidecar -> 501 (extension absent, not broken)
+        lonely = root / "lonely-catalog.json"
+        lonely.write_text(out.read_text(encoding="utf-8"), encoding="utf-8")
+        server3 = ThreadingHTTPServer(
+            ("127.0.0.1", 0), make_handler(lonely, "localhost", "http://127.0.0.1", [])
+        )
+        port3 = server3.server_address[1]
+        threading.Thread(target=server3.serve_forever, daemon=True).start()
+        try:
+            urllib.request.urlopen(
+                f"http://127.0.0.1:{port3}/inspect?identifier={scan_id}"
+            )
+            raise AssertionError("inspect should 501 without sidecar")
+        except urllib.error.HTTPError as e:
+            assert e.code == 501, e.code
+        server3.shutdown()
         server.shutdown()
 
         # 5. bearer token: everything except /health locked behind it
@@ -180,6 +202,20 @@ def main() -> int:
             raise AssertionError("manifest should 401 without bearer token")
         except urllib.error.HTTPError as e:
             assert e.code == 401, e.code
+        # auth applies to POST /search and GET /inspect as well
+        for path, data in (
+            ("/search", b'{"query": {"text": "subdomains"}}'),
+            ("/inspect?identifier=" + scan_id, None),
+        ):
+            try:
+                req = urllib.request.Request(
+                    base2 + path, data=data,
+                    headers={"Content-Type": "application/json"} if data else {},
+                )
+                urllib.request.urlopen(req)
+                raise AssertionError(f"{path} should 401 without bearer token")
+            except urllib.error.HTTPError as e:
+                assert e.code == 401, (path, e.code)
         ok = urllib.request.Request(
             base2 + "/ai-catalog.json", headers={"Authorization": "Bearer sekrit"}
         )

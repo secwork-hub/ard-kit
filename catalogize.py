@@ -25,6 +25,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import textwrap
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,6 +34,11 @@ from typing import Any
 # ARD entry type for local CLI tools (media type is free-form per the spec;
 # registries route consumers by it)
 ENTRY_TYPE = "application/vnd.ard-kit.script+json"
+
+# Slug segments end up inside URLs clients build naively (?identifier=<urn>),
+# so keep them in a URL-safe set instead of %-escaping (which parse_qs would
+# decode back and break sidecar lookups).
+_SLUG_SAFE = re.compile(r"[^A-Za-z0-9._-]")
 
 # Files/dirs to skip
 SKIP_DIRS = frozenset(
@@ -51,6 +57,7 @@ SKIP_DIRS = frozenset(
         ".cache",
         "vendor",
         "tests",
+        ".archive",
     }
 )
 SKIP_PREFIXES = ("test_", "_test_", "__")
@@ -157,7 +164,11 @@ def _extract_argparse_args(filepath: Path) -> list[dict[str, Any]]:
             or node.func.attr != "add_argument"
         ):
             continue
-        names = [a.value for a in node.args if isinstance(a, ast.Constant)]
+        names = [
+            a.value
+            for a in node.args
+            if isinstance(a, ast.Constant) and isinstance(a.value, str)
+        ]
         if not names:
             continue
         help_text = ""
@@ -173,6 +184,23 @@ def _extract_argparse_args(filepath: Path) -> list[dict[str, Any]]:
             }
         )
     return args
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    """Write JSON atomically: unique tmp in the same dir, then os.replace."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, indent=2, ensure_ascii=False)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+def _display_path(path: Path, workspace: Path) -> str:
+    """Relative display when possible; absolute --dir may live outside."""
+    return str(path.relative_to(workspace)) if path.is_relative_to(workspace) else str(path)
 
 
 def _should_skip(filepath: Path) -> bool:
@@ -197,10 +225,9 @@ def _make_identifier(filepath: Path, root: Path, domain: str) -> str:
     try:
         rel = filepath.relative_to(root)
     except ValueError:
-        rel = filepath
-    # with_suffix strips only the trailing .py; escape ":" so path segments
-    # cannot collide with the URN separator.
-    slug = ":".join(p.replace(":", "%3A") for p in rel.with_suffix("").parts)
+        rel = Path(*filepath.parts[1:])  # absolute outside root: drop the drive/root part
+    # URL-safe segments so identifiers survive raw query-string interpolation.
+    slug = ":".join(_SLUG_SAFE.sub("_", p) for p in rel.with_suffix("").parts)
     return f"urn:air:{domain}:script:{slug}"
 
 
@@ -217,7 +244,7 @@ def catalog_directory(
     entries: list[dict[str, Any]] = []
     schemas: dict[str, Any] = {}
 
-    if not scan_dir.exists():
+    if not scan_dir.is_dir():
         return entries, schemas
 
     for filepath in sorted(scan_dir.rglob("*.py")):
@@ -326,7 +353,7 @@ def main() -> int:
     # Default scan dirs
     raw_dirs = [Path(d) for d in (args.dirs or ["scripts"])]
     scan_dirs = [d if d.is_absolute() else workspace / d for d in raw_dirs]
-    scan_dirs = [d for d in scan_dirs if d.exists()]
+    scan_dirs = [d for d in scan_dirs if d.is_dir()]
 
     if not scan_dirs:
         print(f"ERROR: no scan directories found under {workspace}", file=sys.stderr)
@@ -356,7 +383,8 @@ def main() -> int:
 
     # Write catalog — spec schema allows only specVersion/host/entries at the
     # top level; bookkeeping goes to stderr. Atomic swap so a registry reading
-    # the file concurrently never sees a partial write.
+    # the file concurrently never sees a partial write; unique tmp name so
+    # concurrent catalogize runs don't steal each other's temp file.
     catalog = {
         "specVersion": "1.0",
         "host": {
@@ -366,24 +394,15 @@ def main() -> int:
         "entries": deduped,
     }
 
-    tmp_path = output_path.with_suffix(".tmp")
-    tmp_path.write_text(
-        json.dumps(catalog, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
-    os.replace(tmp_path, output_path)
+    _atomic_write_json(output_path, catalog)
 
     # Invoke-schema sidecar for the registry's GET /inspect endpoint.
-    inspect_path = output_path.with_suffix(".inspect.json")
-    tmp_path = inspect_path.with_suffix(".tmp")
-    tmp_path.write_text(
-        json.dumps(all_schemas, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
-    os.replace(tmp_path, inspect_path)
+    _atomic_write_json(output_path.with_suffix(".inspect.json"), all_schemas)
 
     if not args.quiet:
         print(f"Cataloged {len(deduped)} scripts from {len(scan_dirs)} directories")
         print(f"Generated: {datetime.now(timezone.utc).isoformat()}")
-        print(f"Scanned: {[str(d.relative_to(workspace)) for d in scan_dirs]}")
+        print(f"Scanned: {[_display_path(d, workspace) for d in scan_dirs]}")
         print(f"Output: {output_path}")
         # Show top 10 by keyword richness
         top = sorted(deduped, key=lambda e: len(e.get("tags", [])), reverse=True)[:5]

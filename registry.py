@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import urllib.error
@@ -328,9 +329,23 @@ def main() -> int:
     parser.add_argument(
         "--token",
         default=None,
-        help="If set, require this bearer token on all endpoints except /health.",
+        help="Bearer token required on all endpoints except /health. "
+        "Falls back to the ARD_REGISTRY_TOKEN environment variable (preferred "
+        "for service deployments: keeps the secret out of the process list).",
     )
     args = parser.parse_args()
+
+    token = args.token if args.token is not None else os.environ.get(
+        "ARD_REGISTRY_TOKEN"
+    )
+    if token is not None and not token:
+        # An empty token would silently serve everything unauthenticated;
+        # callers who set the flag/env expect auth to be on.
+        print(
+            "ERROR: token is set but empty; refusing to serve unauthenticated",
+            file=sys.stderr,
+        )
+        return 2
 
     public_url = args.public_url or f"http://{args.host}:{args.port}"
     upstreams = [u for u in (u.strip() for u in args.upstreams.split(",")) if u]
@@ -361,13 +376,13 @@ def main() -> int:
 
     server = ThreadingHTTPServer(
         (args.host, args.port),
-        make_handler(catalog_path, args.domain, public_url, upstreams, args.token),
+        make_handler(catalog_path, args.domain, public_url, upstreams, token),
     )
     print(f"ARD registry on http://{args.host}:{args.port} (catalog: {catalog_path})")
     print(f"  manifest: GET  /.well-known/ai-catalog.json")
     print(f"  inspect:  GET  /inspect?identifier=<urn>")
     print(f"  search:   POST /search   (upstreams: {upstreams or 'none'})")
-    if args.token:
+    if token:
         print("  auth:     bearer token required (except /health)")
     try:
         server.serve_forever()
