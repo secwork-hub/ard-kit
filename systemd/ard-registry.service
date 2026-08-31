@@ -1,0 +1,14 @@
+[Unit]
+Description=ARD Registry — local resource catalog for agent discovery
+After=network.target
+
+[Service]
+Type=simple
+# Adjust WorkingDirectory to where ai-catalog.json lives (catalogize.py output)
+WorkingDirectory=%h/ard-kit
+ExecStart=/usr/bin/python3 %h/ard-kit/registry.py --catalog ai-catalog.json --host 127.0.0.1 --port 8080
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

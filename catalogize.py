@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""Catalog local Python scripts as ARD (Agentic Resource Discovery) entries.
+
+Scans a directory (default: ./scripts) for .py files, extracts module
+docstrings via AST, and generates ARD catalog entries so an agent can
+discover and invoke local scripts through a registry search.
+
+Output: ai-catalog.json (the ARD static manifest format) in the current
+directory, or wherever --output points.
+
+Usage:
+    python catalogize.py
+    python catalogize.py --dir /path/to/scripts
+    python catalogize.py --dir scripts --dir tools --host example.com
+
+Stdlib only. See README.md for how this plugs into the ARD spec:
+https://agenticresourcediscovery.org/
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+# ARD entry type for local CLI tools (media type is free-form per the spec;
+# registries route consumers by it)
+ENTRY_TYPE = "application/vnd.ard-kit.script+json"
+
+# Files/dirs to skip
+SKIP_DIRS = frozenset(
+    {
+        "__pycache__",
+        ".git",
+        "node_modules",
+        ".venv",
+        "venv",
+        ".tox",
+        ".nox",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        "site-packages",
+        ".cache",
+    }
+)
+SKIP_PREFIXES = ("test_", "_test_", "__")
+SKIP_SUFFIXES = ("_test.py", "_upgrade_candidate_status.py")
+
+
+def _extract_docstring(filepath: Path) -> tuple[str, str]:
+    """Extract module docstring and first-paragraph description.
+
+    Returns (full_docstring, short_description) or ("", "") if none.
+    """
+    try:
+        source = filepath.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return "", ""
+
+    try:
+        tree = ast.parse(source, filename=str(filepath))
+    except SyntaxError:
+        return "", ""
+
+    docstring = ast.get_docstring(tree) or ""
+
+    # Short description = first sentence/line, capped at 120 chars
+    if docstring:
+        first_line = docstring.split("\n")[0].strip()
+        # Truncate at first sentence boundary
+        for sep in (". ", "—", ":\n"):
+            idx = first_line.find(sep)
+            if 10 < idx < 120:
+                first_line = first_line[:idx].strip() + "."
+                break
+        short = first_line[:120]
+    else:
+        short = ""
+
+    return docstring, short
+
+
+def _extract_keywords(docstring: str, filepath: Path) -> list[str]:
+    """Extract searchable keywords from docstring and filename."""
+    keywords: list[str] = []
+    name = filepath.stem
+
+    # From filename: split on underscores
+    keywords.extend(w for w in name.replace("-", "_").split("_") if len(w) > 2)
+
+    # From docstring: pick out domain terms (capitalized words, tech terms)
+    if docstring:
+        # Look for "Usage:", "Notes:", section headers
+        for pattern in (
+            r"Usage:\s*(.+)",
+            r"Notes:\s*(.+)",
+            r"Design goals:\s*(.+)",
+            r"Summary:\s*(.+)",
+        ):
+            m = re.search(pattern, docstring, re.MULTILINE | re.IGNORECASE)
+            if m:
+                keywords.extend(
+                    w.strip(",:;")
+                    for w in m.group(1).split()
+                    if len(w.strip(",:;")) > 3
+                )
+
+        # Extract tech terms (words mentioning tools/protocols)
+        tech_patterns = [
+            r"\b(MCP|REST|API|Docker|SOCKS|proxy|cron|gateway|dashboard|"
+            r"telegram|discord|signal|curl|httpx|playwright|selenium|burp|"
+            r"nmap|CVE)\b",
+        ]
+        for pat in tech_patterns:
+            matches = re.findall(pat, docstring, re.IGNORECASE)
+            keywords.extend(m.lower() for m in matches)
+
+    # Deduplicate, preserve order
+    seen: set[str] = set()
+    unique: list[str] = []
+    for k in keywords:
+        kl = k.lower()
+        if kl not in seen and len(kl) > 2:
+            seen.add(kl)
+            unique.append(kl)
+
+    return unique[:15]
+
+
+def _extract_argparse_info(filepath: Path) -> str | None:
+    """Try to extract a one-line usage hint from argparse setup."""
+    try:
+        source = filepath.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+    # Look for "Usage:" in argparse or add_argument calls
+    m = re.search(
+        r'(?:usage\s*=\s*|description\s*=\s*)["\'](.{10,120})["\']',
+        source,
+    )
+    if m:
+        return m.group(1)
+
+    return None
+
+
+def _should_skip(filepath: Path) -> bool:
+    """Return True if file should be excluded from catalog."""
+    name = filepath.name
+    if name.startswith(SKIP_PREFIXES):
+        return True
+    if any(name.endswith(suffix) for suffix in SKIP_SUFFIXES):
+        return True
+    if name == "__init__.py":
+        return True
+    if filepath.stat().st_size < 100:
+        return True
+    return False
+
+
+def _make_identifier(filepath: Path, root: Path) -> str:
+    """Generate a stable URN identifier from file path."""
+    try:
+        rel = filepath.relative_to(root)
+    except ValueError:
+        rel = filepath
+    slug = str(rel).replace("/", ":").replace("\\", ":").replace(".py", "")
+    return f"local:script:{slug}"
+
+
+def catalog_directory(
+    scan_dir: Path,
+    root: Path,
+    domain: str = "localhost",
+) -> list[dict[str, Any]]:
+    """Scan a directory for .py files and generate ARD entries."""
+    entries: list[dict[str, Any]] = []
+
+    if not scan_dir.exists():
+        return entries
+
+    for filepath in sorted(scan_dir.rglob("*.py")):
+        # Skip files in excluded directories
+        if any(part in SKIP_DIRS for part in filepath.parts):
+            continue
+
+        if _should_skip(filepath):
+            continue
+
+        docstring, short_desc = _extract_docstring(filepath)
+        if not short_desc:
+            # No docstring — generate from filename
+            short_desc = filepath.stem.replace("_", " ").replace("-", " ").capitalize()
+
+        keywords = _extract_keywords(docstring, filepath)
+        usage_hint = _extract_argparse_info(filepath)
+
+        identifier = _make_identifier(filepath, root)
+
+        # Build the invoke command
+        rel_to_workspace = (
+            filepath.relative_to(root) if filepath.is_relative_to(root) else filepath
+        )
+        invoke_cmd = f"python3 {rel_to_workspace}"
+
+        entry: dict[str, Any] = {
+            "identifier": identifier,
+            "displayName": filepath.stem,
+            "description": short_desc,
+            "type": ENTRY_TYPE,
+            "url": f"file://{filepath}",
+            "tags": keywords[:10],
+            "aliases": [filepath.stem],
+            "representativeQueries": keywords[:5],
+            "metadata": {
+                "keywords": keywords,
+                "invoke": invoke_cmd,
+                "path": str(rel_to_workspace),
+                "workspace": str(root),
+                "docstring": docstring[:500] if docstring else "",
+                **({"usage_hint": usage_hint} if usage_hint else {}),
+            },
+            "data": {
+                "name": filepath.stem,
+                "description": short_desc,
+                "invoke": invoke_cmd,
+            },
+        }
+        entries.append(entry)
+
+    return entries
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Catalog local Python scripts as ARD entries for agent discovery.",
+    )
+    parser.add_argument(
+        "--dir",
+        action="append",
+        dest="dirs",
+        default=None,
+        help="Directory to scan (can be repeated). Default: scripts/",
+    )
+    parser.add_argument(
+        "--output",
+        default="ai-catalog.json",
+        help="Output file. Default: ./ai-catalog.json",
+    )
+    parser.add_argument(
+        "--workspace",
+        default=None,
+        help="Workspace root for relative paths. Default: current directory.",
+    )
+    parser.add_argument(
+        "--host",
+        dest="domain",
+        default="localhost",
+        help="Host identity for the catalog (did:web:<host>). Default: localhost.",
+    )
+    parser.add_argument(
+        "--quiet",
+        action="store_true",
+        help="Suppress stdout output.",
+    )
+    args = parser.parse_args()
+
+    # Determine workspace root
+    workspace = Path(args.workspace).resolve() if args.workspace else Path.cwd()
+    if not workspace.exists():
+        print(f"ERROR: workspace root does not exist: {workspace}", file=sys.stderr)
+        return 1
+
+    # Default scan dirs
+    raw_dirs = [Path(d) for d in (args.dirs or ["scripts"])]
+    scan_dirs = [d if d.is_absolute() else workspace / d for d in raw_dirs]
+    scan_dirs = [d for d in scan_dirs if d.exists()]
+
+    if not scan_dirs:
+        print(f"ERROR: no scan directories found under {workspace}", file=sys.stderr)
+        return 1
+
+    # Collect entries from all directories
+    all_entries: list[dict[str, Any]] = []
+    for scan_dir in scan_dirs:
+        entries = catalog_directory(scan_dir, workspace, args.domain)
+        all_entries.extend(entries)
+
+    # Deduplicate by identifier
+    seen: set[str] = set()
+    deduped: list[dict[str, Any]] = []
+    for entry in all_entries:
+        ident = entry["identifier"]
+        if ident not in seen:
+            seen.add(ident)
+            deduped.append(entry)
+
+    output_path = Path(args.output)
+    if not output_path.is_absolute():
+        output_path = workspace / output_path
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Write catalog
+    catalog = {
+        "specVersion": "1.0",
+        "host": {
+            "displayName": "Local Scripts",
+            "identifier": f"did:web:{args.domain}",
+        },
+        "entries": deduped,
+        "generatedAt": datetime.now(timezone.utc).isoformat(),
+        "source": "catalogize.py",
+        "scannedDirs": [str(d.relative_to(workspace)) for d in scan_dirs],
+        "totalEntries": len(deduped),
+    }
+
+    output_path.write_text(
+        json.dumps(catalog, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+
+    if not args.quiet:
+        print(f"Cataloged {len(deduped)} scripts from {len(scan_dirs)} directories")
+        print(f"Output: {output_path}")
+        # Show top 10 by keyword richness
+        top = sorted(deduped, key=lambda e: len(e.get("tags", [])), reverse=True)[:5]
+        for entry in top:
+            tags = ", ".join(entry.get("tags", [])[:5])
+            print(f"  {entry['displayName']:40s} [{tags}]")
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
