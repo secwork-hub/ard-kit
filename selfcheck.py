@@ -50,6 +50,23 @@ SAMPLES = {
         'if __name__ == "__main__":\n'
         "    raise SystemExit(main())\n"
     ),
+    # Agent skill: frontmatter name/description, invoked by reading.
+    "my-skill/SKILL.md": (
+        "---\n"
+        "name: deploy-hermes\n"
+        "description: Deploys the hermes gateway stack with rollback and health checks.\n"
+        "---\n"
+        "# Deploy hermes\n"
+        "Read the runbook, then restart the units.\n"
+    ),
+    # Shell script: header comment block after the shebang as docstring.
+    "rotate_certs.sh": (
+        "#!/usr/bin/env bash\n"
+        "# Rotate station TLS certificates.\n"
+        "# Usage: rotate_certs.sh --domain example.com\n"
+        "set -euo pipefail\n"
+        'echo "rotating"\n'
+    ),
 }
 
 
@@ -74,10 +91,12 @@ def main() -> int:
 
         # 2. schema conformance (official ai-catalog.schema.json rules)
         assert set(catalog) == {"specVersion", "host", "entries"}, set(catalog)
-        assert len(catalog["entries"]) == 3, len(catalog["entries"])
+        assert len(catalog["entries"]) == 5, len(catalog["entries"])
         ids = []
         for entry in catalog["entries"]:
-            assert entry["identifier"].startswith("urn:air:localhost:script:"), entry
+            assert entry["identifier"].startswith(
+                ("urn:air:localhost:script:", "urn:air:localhost:skill:")
+            ), entry
             assert entry["@context"] == "https://agenticresourcediscovery.org/context/v1"
             # spec 3.4: exactly one of url/data
             assert ("url" in entry) != ("data" in entry), entry["identifier"]
@@ -93,6 +112,17 @@ def main() -> int:
         assert len(ids) == len(set(ids)), f"identifier collision: {ids}"
         assert any("pkg.py:helper_tool" in i for i in ids), ids
 
+        # 2a. skill + shell entries: type, invoke, no-argparse schema
+        by_id = {e["identifier"]: e for e in catalog["entries"]}
+        skill_id = "urn:air:localhost:skill:scripts:my-skill"
+        skill = by_id[skill_id]
+        assert skill["type"] == "application/ai-skill", skill
+        assert skill["displayName"] == "deploy-hermes", skill
+        assert skill["metadata"]["invoke"] == "cat scripts/my-skill/SKILL.md", skill
+        sh = by_id["urn:air:localhost:script:scripts:rotate_certs"]
+        assert sh["metadata"]["invoke"] == "bash scripts/rotate_certs.sh", sh
+        assert sh["description"] == "Rotate station TLS certificates.", sh
+
         # 2b. inspect sidecar: invoke schema from argparse add_argument calls
         sidecar = json.loads(out.with_suffix(".inspect.json").read_text())
         scan_id = "urn:air:localhost:script:scripts:scan_subdomains"
@@ -103,6 +133,14 @@ def main() -> int:
             "help": "target domain to enumerate",
         }, schema
         assert schema["arguments"][1]["name"] == "--limit", schema
+        assert sidecar[skill_id] == {
+            "invoke": "cat scripts/my-skill/SKILL.md",
+            "description": skill["description"],
+            "arguments": [],
+        }, sidecar[skill_id]
+        assert sidecar["urn:air:localhost:script:scripts:rotate_certs"][
+            "arguments"
+        ] == [], sidecar
 
         # 3. search (library-level, no server needed for the check)
         sys.path.insert(0, str(HERE))
@@ -117,6 +155,13 @@ def main() -> int:
         )
         assert hits and hits[0]["displayName"] == "fetch_prices", hits
         assert search_catalog(catalog, "zzz nomatch", None, 5) == (0, [])
+        # type-filtered skill search + shell docstring search
+        _, hits = search_catalog(
+            catalog, "deploy hermes gateway", ["application/ai-skill"], 5,
+        )
+        assert hits and hits[0]["displayName"] == "deploy-hermes", hits
+        _, hits = search_catalog(catalog, "rotate TLS certificates", None, 5)
+        assert hits and hits[0]["displayName"] == "rotate_certs", hits
 
         # 4. HTTP layer: manifest self-advert, explore 501, search end-to-end
         import threading
@@ -159,6 +204,16 @@ def main() -> int:
             urllib.request.urlopen(base + "/inspect?identifier=" + scan_id).read()
         )
         assert insp["arguments"][0]["name"] == "domain", insp
+        # skill inspect: bare invoke schema, no arguments
+        insp_skill = json.loads(
+            urllib.request.urlopen(base + "/inspect?identifier=" + skill_id).read()
+        )
+        assert insp_skill == {
+            "identifier": skill_id,
+            "invoke": "cat scripts/my-skill/SKILL.md",
+            "description": skill["description"],
+            "arguments": [],
+        }, insp_skill
         try:
             urllib.request.urlopen(base + "/inspect?identifier=urn:air:nope")
             raise AssertionError("inspect should 404 on unknown identifier")
@@ -223,7 +278,7 @@ def main() -> int:
         server2.shutdown()
 
     print(
-        "selfcheck OK: catalogize -> urn:air entries + inspect sidecar, "
+        "selfcheck OK: catalogize -> urn:air entries (py/sh/skill) + inspect sidecar, "
         "ranking, manifest advert, explore 501, /inspect, bearer auth"
     )
     return 0

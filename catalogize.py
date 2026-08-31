@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Catalog local Python scripts as ARD (Agentic Resource Discovery) entries.
+"""Catalog local scripts and agent skills as ARD entries.
 
-Scans a directory (default: ./scripts) for .py files, extracts module
-docstrings via AST, and generates ARD catalog entries so an agent can
-discover and invoke local scripts through a registry search.
+Scans directories (default: ./scripts) for .py/.sh scripts (module
+docstrings, argparse flags) and SKILL.md agent skills (YAML frontmatter),
+and generates ARD catalog entries so an agent can discover and invoke
+local tools through a registry search.
 
 Output: ai-catalog.json (the ARD static manifest format) in the current
 directory, or wherever --output points.
@@ -64,6 +65,55 @@ SKIP_PREFIXES = ("test_", "_test_", "__")
 SKIP_SUFFIXES = ("_test.py", "_upgrade_candidate_status.py")
 
 
+def _shorten(text: str) -> str:
+    """Short description = first sentence/line, capped at 120 chars."""
+    if not text:
+        return ""
+    first_line = text.split("\n")[0].strip()
+    # Truncate at first sentence boundary
+    for sep in (". ", "—", ":\n"):
+        idx = first_line.find(sep)
+        if 10 < idx < 120:
+            first_line = first_line[:idx].strip() + "."
+            break
+    return first_line[:120]
+
+
+def _frontmatter(text: str) -> dict[str, str]:
+    """Top-level scalar keys from YAML frontmatter.
+
+    ponytail: single-line values only (name/description in the wild are
+    single-line); swap in a real YAML parser if folded scalars show up.
+    """
+    first, _, rest = text.partition("\n")
+    if first.strip() != "---":
+        return {}
+    end = rest.find("\n---")
+    if end == -1:
+        return {}
+    fm: dict[str, str] = {}
+    for line in rest[:end].split("\n"):
+        if not line or line[0] in " \t#" or ":" not in line:
+            continue
+        key, _, value = line.partition(":")
+        fm[key.strip()] = value.strip().strip("\"'")
+    return fm
+
+
+def _shell_docstring(text: str) -> str:
+    """Leading contiguous comment block after the shebang."""
+    doc: list[str] = []
+    for line in text.split("\n"):
+        if line.startswith("#!"):
+            continue
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            doc.append(stripped.lstrip("#").strip())
+        elif stripped:
+            break  # first non-comment line ends the header
+    return "\n".join(doc).strip()
+
+
 def _extract_docstring(filepath: Path) -> tuple[str, str]:
     """Extract module docstring and first-paragraph description.
 
@@ -80,21 +130,7 @@ def _extract_docstring(filepath: Path) -> tuple[str, str]:
         return "", ""
 
     docstring = ast.get_docstring(tree) or ""
-
-    # Short description = first sentence/line, capped at 120 chars
-    if docstring:
-        first_line = docstring.split("\n")[0].strip()
-        # Truncate at first sentence boundary
-        for sep in (". ", "—", ":\n"):
-            idx = first_line.find(sep)
-            if 10 < idx < 120:
-                first_line = first_line[:idx].strip() + "."
-                break
-        short = first_line[:120]
-    else:
-        short = ""
-
-    return docstring, short
+    return docstring, _shorten(docstring)
 
 
 def _extract_keywords(docstring: str, filepath: Path) -> list[str]:
@@ -217,7 +253,9 @@ def _should_skip(filepath: Path) -> bool:
     return False
 
 
-def _make_identifier(filepath: Path, root: Path, domain: str) -> str:
+def _make_identifier(
+    filepath: Path, root: Path, domain: str, namespace: str = "script"
+) -> str:
     """Generate a stable URN identifier from file path.
 
     ARD v0.91 Appendix C form: urn:air:<publisher>:<namespace>:<name>.
@@ -227,8 +265,59 @@ def _make_identifier(filepath: Path, root: Path, domain: str) -> str:
     except ValueError:
         rel = Path(*filepath.parts[1:])  # absolute outside root: drop the drive/root part
     # URL-safe segments so identifiers survive raw query-string interpolation.
-    slug = ":".join(_SLUG_SAFE.sub("_", p) for p in rel.with_suffix("").parts)
-    return f"urn:air:{domain}:script:{slug}"
+    # Empty parts (path == root itself) fall back to a fixed segment.
+    slug = ":".join(
+        _SLUG_SAFE.sub("_", p) for p in rel.with_suffix("").parts
+    ) or "top"
+    return f"urn:air:{domain}:{namespace}:{slug}"
+
+
+def _skipped(filepath: Path) -> bool:
+    """Shared scan filter: not a file, excluded dir, or name/size skip."""
+    return (
+        not filepath.is_file()
+        # rglob matches directories named like the pattern too.
+        or any(part in SKIP_DIRS for part in filepath.parts)
+        or _should_skip(filepath)
+    )
+
+
+def _script_entry(
+    filepath: Path,
+    root: Path,
+    domain: str,
+    short_desc: str,
+    keywords: list[str],
+    docstring: str,
+    interpreter: str,
+) -> dict[str, Any]:
+    """Entry dict shared by .py and .sh scripts."""
+    rel = filepath.relative_to(root) if filepath.is_relative_to(root) else filepath
+    # Spec schema wants 2-5 representativeQueries: lead with the natural
+    # description phrase (what an agent would actually ask), pad with
+    # keywords so token search still hits.
+    rq = ([short_desc] + keywords[:4])[:5]
+    if len(rq) < 2:
+        rq = (rq + [w for w in filepath.stem.split("_") if w and w not in rq])[:5]
+    return {
+        "@context": "https://agenticresourcediscovery.org/context/v1",
+        "identifier": _make_identifier(filepath, root, domain),
+        "displayName": filepath.stem,
+        "description": short_desc,
+        "type": ENTRY_TYPE,
+        # Spec 3.4: exactly one of url/data — keep url, invoke lives in metadata.
+        "url": f"file://{filepath}",
+        "tags": keywords[:10],
+        "aliases": [filepath.stem],
+        **({"representativeQueries": rq} if len(rq) >= 2 else {}),
+        "metadata": {
+            "keywords": ", ".join(keywords),
+            "invoke": f"{interpreter} {rel}",
+            "path": str(rel),
+            "workspace": str(root),
+            "docstring": docstring[:500] if docstring else "",
+        },
+    }
 
 
 def catalog_directory(
@@ -236,10 +325,12 @@ def catalog_directory(
     root: Path,
     domain: str = "localhost",
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Scan a directory for .py files and generate ARD entries.
+    """Scan a directory for .py/.sh scripts and SKILL.md agent skills.
 
     Returns (entries, inspect_schemas) — the schemas feed the registry's
     /inspect endpoint via a sidecar file (spec metadata stays scalar-only).
+    Skills and shell scripts have no argparse to mine, so their schema is
+    the bare invoke command.
     """
     entries: list[dict[str, Any]] = []
     schemas: dict[str, Any] = {}
@@ -247,15 +338,9 @@ def catalog_directory(
     if not scan_dir.is_dir():
         return entries, schemas
 
+    # Python scripts: AST docstrings + literal argparse flags.
     for filepath in sorted(scan_dir.rglob("*.py")):
-        # rglob matches directories named *.py too.
-        if not filepath.is_file():
-            continue
-        # Skip files in excluded directories
-        if any(part in SKIP_DIRS for part in filepath.parts):
-            continue
-
-        if _should_skip(filepath):
+        if _skipped(filepath):
             continue
 
         docstring, short_desc = _extract_docstring(filepath)
@@ -264,47 +349,79 @@ def catalog_directory(
             short_desc = filepath.stem.replace("_", " ").replace("-", " ").capitalize()
 
         keywords = _extract_keywords(docstring, filepath)
-        cli_args = _extract_argparse_args(filepath)
-
-        identifier = _make_identifier(filepath, root, domain)
-
-        # Build the invoke command
-        rel_to_workspace = (
-            filepath.relative_to(root) if filepath.is_relative_to(root) else filepath
+        entry = _script_entry(
+            filepath, root, domain, short_desc, keywords, docstring, "python3"
         )
-        invoke_cmd = f"python3 {rel_to_workspace}"
+        entries.append(entry)
+        schemas[entry["identifier"]] = {
+            "invoke": entry["metadata"]["invoke"],
+            "description": short_desc,
+            "arguments": _extract_argparse_args(filepath),
+        }
 
-        # Spec schema wants 2-5 representativeQueries: lead with the natural
-        # description phrase (what an agent would actually ask), pad with
-        # keywords so token search still hits.
-        rq = ([short_desc] + keywords[:4])[:5]
-        if len(rq) < 2:
-            rq = (rq + [w for w in filepath.stem.split("_") if w and w not in rq])[:5]
+    # Shell scripts: leading comment block after the shebang as docstring.
+    for filepath in sorted(scan_dir.rglob("*.sh")):
+        if _skipped(filepath):
+            continue
 
-        entry: dict[str, Any] = {
+        docstring = _shell_docstring(
+            filepath.read_text(encoding="utf-8", errors="replace")
+        )
+        short_desc = _shorten(docstring) or filepath.stem.replace(
+            "_", " "
+        ).replace("-", " ").capitalize()
+        entry = _script_entry(
+            filepath, root, domain, short_desc,
+            _extract_keywords(docstring, filepath), docstring, "bash",
+        )
+        entries.append(entry)
+        schemas[entry["identifier"]] = {
+            "invoke": entry["metadata"]["invoke"],
+            "description": short_desc,
+            "arguments": [],
+        }
+
+    # Agent skills: SKILL.md frontmatter; "invoked" by reading the file.
+    for filepath in sorted(scan_dir.rglob("SKILL.md")):
+        if _skipped(filepath):
+            continue
+
+        fm = _frontmatter(filepath.read_text(encoding="utf-8", errors="replace"))
+        skill_dir = filepath.parent
+        name = fm.get("name") or skill_dir.name
+        desc_full = fm.get("description", "")
+        desc = _shorten(desc_full) or name.replace("-", " ").capitalize()
+        keywords = _extract_keywords(desc_full, skill_dir)
+        rel = (
+            skill_dir.relative_to(root)
+            if skill_dir.is_relative_to(root)
+            else skill_dir
+        )
+        identifier = _make_identifier(skill_dir, root, domain, "skill")
+        rq = ([desc] + keywords[:4])[:5]
+        aliases = [name] if name == skill_dir.name else [name, skill_dir.name]
+        entries.append({
             "@context": "https://agenticresourcediscovery.org/context/v1",
             "identifier": identifier,
-            "displayName": filepath.stem,
-            "description": short_desc,
-            "type": ENTRY_TYPE,
-            # Spec 3.4: exactly one of url/data — keep url, invoke lives in metadata.
+            "displayName": name,
+            "description": desc,
+            "type": "application/ai-skill",
             "url": f"file://{filepath}",
             "tags": keywords[:10],
-            "aliases": [filepath.stem],
+            "aliases": aliases,
             **({"representativeQueries": rq} if len(rq) >= 2 else {}),
             "metadata": {
                 "keywords": ", ".join(keywords),
-                "invoke": invoke_cmd,
-                "path": str(rel_to_workspace),
+                "invoke": f"cat {rel / 'SKILL.md'}",
+                "path": str(rel / "SKILL.md"),
                 "workspace": str(root),
-                "docstring": docstring[:500] if docstring else "",
+                "docstring": desc_full[:500],
             },
-        }
-        entries.append(entry)
+        })
         schemas[identifier] = {
-            "invoke": invoke_cmd,
-            "description": short_desc,
-            "arguments": cli_args,
+            "invoke": f"cat {rel / 'SKILL.md'}",
+            "description": desc,
+            "arguments": [],
         }
 
     return entries, schemas

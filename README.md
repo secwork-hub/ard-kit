@@ -25,7 +25,7 @@ spec. The original registry server code was lost in a workspace cleanup;
 
 | File | Role |
 |------|------|
-| `catalogize.py` | Scans directories for `.py` scripts, extracts docstrings/keywords via AST, emits ARD entries into `ai-catalog.json` plus an `ai-catalog.inspect.json` invoke-schema sidecar (argparse flags). Stdlib only. |
+| `catalogize.py` | Scans directories for `.py`/`.sh` scripts (AST docstrings, argparse flags, shell header comments) and `SKILL.md` agent skills (YAML frontmatter → `application/ai-skill` entries), emits ARD entries into `ai-catalog.json` plus an `ai-catalog.inspect.json` invoke-schema sidecar. Stdlib only. |
 | `registry.py` | Minimal HTTP registry: serves the manifest and `POST /search` (token-overlap ranking), `POST /explore` (501 opt-out), optional `--upstreams` federation fan-out, `GET /inspect` over the sidecar, optional `--token` bearer auth. Stdlib only. |
 | `selfcheck.py` | End-to-end pipeline check: catalogize a temp dir, run search, assert ranking. |
 | `systemd/ard-registry.service` | Unit template for running the registry as a user service. |
@@ -52,8 +52,8 @@ qoder plugins validate ./ard-kit  # manifest + component check
 ## Quickstart
 
 ```bash
-# 1. Catalog your scripts (default scan dir: ./scripts)
-python3 catalogize.py --dir scripts --host myhost.example.com
+# 1. Catalog your scripts and agent skills (default scan dir: ./scripts)
+python3 catalogize.py --dir scripts --dir .agents/skills --host myhost.example.com
 
 # 2. Serve it
 python3 registry.py --catalog ai-catalog.json --port 8390
