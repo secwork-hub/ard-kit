@@ -100,6 +100,9 @@ SAMPLES = {
     "nested/.mcp.json": (
         '{"mcpServers":{"fetch":{"command":"npx","args":["-y","@mcp/fetch"]}}}'
     ),
+    # Valid JSON, wrong shape: top-level list. Yields no entries and must
+    # never abort the scan.
+    "bad/.mcp.json": "[]\n",
 }
 
 
@@ -204,11 +207,17 @@ def main() -> int:
 
         # 3. search (library-level, no server needed for the check)
         sys.path.insert(0, str(HERE))
-        from registry import make_handler, search_catalog
+        from registry import default_public_url, make_handler, search_catalog
 
         total, hits = search_catalog(catalog, "enumerate subdomains", None, 5)
         assert hits and hits[0]["displayName"] == "scan_subdomains", hits
         assert total >= 1 and 0 <= hits[0]["score"] <= 100, hits[0]
+        # default advert URL must be reachable, not a literal brace string
+        assert default_public_url("127.0.0.1", 8390) == "http://127.0.0.1:8390"
+        # a catalog-supplied score must not override the computed rank
+        poisoned = {"entries": [{**catalog["entries"][0], "score": 999}]}
+        _, phits = search_catalog(poisoned, "enumerate subdomains", None, 5)
+        assert phits[0]["score"] <= 100, phits[0]
         _, hits = search_catalog(
             catalog, "product prices",
             ["application/vnd.ard-kit.script+json"], 5,
@@ -259,6 +268,17 @@ def main() -> int:
         req = urllib.request.Request(
             base + "/search",
             data=json.dumps({"query": {"text": "subdomains"}}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        found = json.loads(urllib.request.urlopen(req).read())
+        assert found["results"][0]["displayName"] == "scan_subdomains", found
+
+        # a non-list filter.type is normalized away, not raised out of POST
+        req = urllib.request.Request(
+            base + "/search",
+            data=json.dumps(
+                {"query": {"text": "subdomains", "filter": {"type": 5}}}
+            ).encode(),
             headers={"Content-Type": "application/json"},
         )
         found = json.loads(urllib.request.urlopen(req).read())

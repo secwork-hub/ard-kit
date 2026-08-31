@@ -36,6 +36,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
 import os
 import re
@@ -92,7 +93,8 @@ def search_catalog(
     # fields; the spec only fixes the 0-100 band, so we clamp instead of
     # calibrating. Add per-field normalization if scores feel saturated.
     page = [
-        {"score": min(100, round(100 * s)), **entry}
+        # computed score last: a catalog-supplied "score" must not win.
+        {**entry, "score": min(100, round(100 * s))}
         for s, entry in results[: max(1, min(page_size, 100))]
     ]
     return len(results), page
@@ -148,6 +150,11 @@ def registry_entry(domain: str, public_url: str) -> dict[str, Any]:
     }
 
 
+def default_public_url(host: str, port: int) -> str:
+    """Base URL peers see when --public-url is not given."""
+    return "http://" + host + ":" + str(port)
+
+
 def load_catalog(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -176,7 +183,8 @@ def make_handler(
             if token is None or self.path.split("?", 1)[0] in ("/", "/health"):
                 return True
             auth = self.headers.get("Authorization", "")
-            if auth == f"Bearer {token}":
+            # Constant-time: a plain == leaks the token byte by byte.
+            if hmac.compare_digest(auth, f"Bearer {token}"):
                 return True
             self._send(401, {"error": "invalid or missing bearer token"})
             return False
@@ -262,6 +270,12 @@ def make_handler(
                 return
             filt = query.get("filter") or {}
             type_filter = filt.get("type") if isinstance(filt, dict) else None
+            # Client-supplied: a bare string would substring-match, anything
+            # else raises straight out of the handler.
+            if isinstance(type_filter, str):
+                type_filter = [type_filter]
+            elif not isinstance(type_filter, list):
+                type_filter = None
             try:
                 catalog = load_catalog(catalog_path)
             except (OSError, json.JSONDecodeError) as exc:
@@ -273,7 +287,13 @@ def make_handler(
             if upstreams and mode != "none":
                 if mode == "referrals":
                     # Spec mode: hand the client the peers instead of merging.
-                    referrals = [registry_entry(domain, u) for u in upstreams]
+                    # Each referral carries the peer's own host, not ours.
+                    referrals = [
+                        registry_entry(
+                            urllib.parse.urlparse(u).hostname or domain, u
+                        )
+                        for u in upstreams
+                    ]
                 else:
                     results.extend(
                         federated_search(upstreams, text, type_filter, page_size)
@@ -343,7 +363,7 @@ def main() -> int:
         )
         return 2
 
-    public_url = args.public_url or f"http://{args.host}:{args.port}"
+    public_url = args.public_url or default_public_url(args.host, args.port)
     upstreams = [u for u in (u.strip() for u in args.upstreams.split(",")) if u]
     bad = [u for u in upstreams if not u.startswith(("http://", "https://"))]
     if bad:
@@ -374,7 +394,10 @@ def main() -> int:
         (args.host, args.port),
         make_handler(catalog_path, args.domain, public_url, upstreams, token),
     )
-    print(f"ARD registry on http://{args.host}:{args.port} (catalog: {catalog_path})")
+    print(
+        "ARD registry on " + default_public_url(args.host, args.port)
+        + f" (catalog: {catalog_path})"
+    )
     print(f"  manifest: GET  /.well-known/ai-catalog.json")
     print(f"  inspect:  GET  /inspect?identifier=<urn>")
     print(f"  search:   POST /search   (upstreams: {upstreams or 'none'})")

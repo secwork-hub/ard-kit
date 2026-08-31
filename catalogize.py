@@ -422,11 +422,14 @@ def catalog_directory(
         if not filepath.is_file() or any(part in SKIP_DIRS for part in filepath.parts):
             continue
         try:
-            servers = json.loads(
+            data = json.loads(
                 filepath.read_text(encoding="utf-8", errors="replace")
-            ).get("mcpServers", {})
+            )
         except (OSError, json.JSONDecodeError):
             continue
+        # Top level may be a list/scalar: .get() would raise AttributeError,
+        # which is not in the except tuple, and kill the whole scan.
+        servers = data.get("mcpServers", {}) if isinstance(data, dict) else {}
         if not isinstance(servers, dict):
             continue
         for name, cfg in servers.items():
