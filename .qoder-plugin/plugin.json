@@ -1,0 +1,21 @@
+{
+  "name": "ard-kit",
+  "version": "0.9.1",
+  "displayName": "ARD Kit — Agentic Resource Discovery",
+  "description": "Discover, inspect and run local tool catalogs through an ARD v0.91 registry: stateless ranked search, per-URN inspection, and a catalogizer that indexes script directories. Query your tool catalog before writing new tooling.",
+  "author": {
+    "name": "ameobius-ai",
+    "url": "https://github.com/ameobius-ai"
+  },
+  "homepage": "https://github.com/ameobius-ai/ard-kit",
+  "repository": "https://github.com/ameobius-ai/ard-kit",
+  "license": "MIT",
+  "keywords": [
+    "ard",
+    "agent-discovery",
+    "tool-catalog",
+    "registry",
+    "skills",
+    "mcp"
+  ]
+}

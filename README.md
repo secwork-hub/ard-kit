@@ -32,6 +32,23 @@ spec. The original registry server code was lost in a workspace cleanup;
 
 No dependencies beyond Python 3.10+ stdlib.
 
+## Qoder plugin
+
+ard-kit also ships as a self-contained [Qoder](https://qoder.com) plugin —
+the same code plus an agent-facing wrapper:
+
+| Component | What it gives the agent |
+|-----------|-------------------------|
+| `skills/ard-registry` | The discover → inspect → run → discard contract (env-driven endpoint: `ARD_REGISTRY_URL`, optional `ARD_REGISTRY_TOKEN`). |
+| `/ard-catalogize` | Slash command: index a script directory into `ai-catalog.json` and re-verify live. |
+| `/ard-serve` | Slash command: serve a catalog, confirm via `/health`. |
+| `bin/ard-registry`, `bin/ard-catalogize` | Entry points added to PATH (stdlib-only, no install step). |
+
+```bash
+qoder plugins install ./ard-kit   # then /plugins reload
+qoder plugins validate ./ard-kit  # manifest + component check
+```
+
 ## Quickstart
 
 ```bash
@@ -39,18 +56,18 @@ No dependencies beyond Python 3.10+ stdlib.
 python3 catalogize.py --dir scripts --host myhost.example.com
 
 # 2. Serve it
-python3 registry.py --catalog ai-catalog.json --port 8080
+python3 registry.py --catalog ai-catalog.json --port 8390
 
 # 3. Search (the ARD registry API shape)
-curl -s http://127.0.0.1:8080/search \
+curl -s http://127.0.0.1:8390/search \
   -H 'Content-Type: application/json' \
   -d '{"query": {"text": "scan subdomains"}, "pageSize": 5}'
 
 # 4. Inspect before running (invoke command + CLI arguments)
-curl -s 'http://127.0.0.1:8080/inspect?identifier=urn:air:myhost.example.com:script:scripts:scan_subdomains'
+curl -s 'http://127.0.0.1:8390/inspect?identifier=urn:air:myhost.example.com:script:scripts:scan_subdomains'
 
 # 5. Static manifest (for crawlers / federation)
-curl -s http://127.0.0.1:8080/.well-known/ai-catalog.json
+curl -s http://127.0.0.1:8390/.well-known/ai-catalog.json
 ```
 
 The discover → inspect → run flow mirrors commercial directories like
@@ -71,8 +88,8 @@ leaves loopback. For service deployments prefer the `ARD_REGISTRY_TOKEN`
 environment variable over `--token` — the command line is world-readable:
 
 ```bash
-python3 registry.py --catalog ai-catalog.json --port 8080 --token "$(openssl rand -hex 16)"
-# or: ARD_REGISTRY_TOKEN=<token> python3 registry.py --catalog ai-catalog.json --port 8080
+python3 registry.py --catalog ai-catalog.json --port 8390 --token "$(openssl rand -hex 16)"
+# or: ARD_REGISTRY_TOKEN=<token> python3 registry.py --catalog ai-catalog.json --port 8390
 ```
 
 A token that is set but empty is rejected at startup (fail closed).
@@ -83,7 +100,7 @@ field and a clamped score); `"federation": "referrals"` returns the peers in
 a `referrals` array instead; `"federation": "none"` stays local:
 
 ```bash
-python3 registry.py --catalog ai-catalog.json --port 8080 \
+python3 registry.py --catalog ai-catalog.json --port 8390 \
   --upstreams https://peer.example.com --public-url https://me.example.com
 ```
 

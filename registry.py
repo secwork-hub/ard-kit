@@ -306,7 +306,7 @@ def main() -> int:
         help="Catalog file produced by catalogize.py (default: ./ai-catalog.json).",
     )
     parser.add_argument("--host", default="127.0.0.1", help="Bind address.")
-    parser.add_argument("--port", type=int, default=8080, help="Bind port.")
+    parser.add_argument("--port", type=int, default=8390, help="Bind port.")
     parser.add_argument(
         "--domain",
         default="localhost",
