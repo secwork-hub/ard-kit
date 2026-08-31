@@ -4,8 +4,9 @@ Self-hosted [Agentic Resource Discovery (ARD)](https://agenticresourcediscovery.
 for local and private resources: catalog your own scripts/tools into an
 `ai-catalog.json`, then serve it through the two surfaces the spec defines —
 a static manifest at `/.well-known/ard.json` and a dynamic
-`POST /search` endpoint. Both surfaces are checked against the official ARD
-conformance suite on every push.
+`POST /search` endpoint. `python3 selfcheck.py` asserts the pipeline
+end-to-end, and `.gitlab-ci.yml` runs it plus the official conformance CLI
+(`ards-project/ard-spec`) on every push where runner quota allows.
 
 ARD is the discovery layer that sits in front of MCP (tools), Skills
 (instructions), and A2A (agents). It answers one question: *"what capability
