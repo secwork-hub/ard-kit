@@ -60,6 +60,13 @@ monid.ai, minus the marketplace: `POST /search` finds the capability,
 argparse flags (404 for unknown identifiers, 501 when the sidecar is
 absent), and the run itself stays with your shell.
 
+**For clients:** the registry is stateless and nothing attaches to your
+session. `POST /search` returns ranked summaries only; pull a full invoke
+schema via `/inspect` for the single entry you actually run. Discard both
+afterwards — keep the URN if you might reuse the tool, not the payload.
+Discovery costs a query, not a mounting: there is nothing to unload because
+nothing was loaded.
+
 Require a bearer token on every endpoint except `/health` when the registry
 leaves loopback. For service deployments prefer the `ARD_REGISTRY_TOKEN`
 environment variable over `--token` — the command line is world-readable:
