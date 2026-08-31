@@ -4,7 +4,9 @@
 Serves an ai-catalog.json produced by catalogize.py over the two surfaces
 the ARD spec defines:
 
-  - static manifest:  GET  /.well-known/ai-catalog.json
+  - static manifest:  GET  /.well-known/ard.json
+                      (also served at the predecessor paths
+                      /.well-known/ai-catalog.json and /ai-catalog.json)
   - dynamic search:   POST /search   {"query": {"text": ..., "filter": {...}}}
   - explore:          POST /explore  -> 501 (spec allows non-federating opt-out)
 
@@ -192,7 +194,13 @@ def make_handler(
         def do_GET(self) -> None:  # noqa: N802 — http.server API
             if not self._authorized():
                 return
-            if self.path in ("/.well-known/ai-catalog.json", "/ai-catalog.json"):
+            if self.path in (
+                # Spec 5.1: consumers MUST fetch /.well-known/ard.json.
+                # The other two are the predecessor paths, kept for old clients.
+                "/.well-known/ard.json",
+                "/.well-known/ai-catalog.json",
+                "/ai-catalog.json",
+            ):
                 try:
                     catalog = load_catalog(catalog_path)
                 except (OSError, json.JSONDecodeError) as exc:
@@ -283,7 +291,12 @@ def make_handler(
                 return
             mode = str(req.get("federation", "auto"))
             total, results = search_catalog(catalog, text, type_filter, page_size)
+            # Spec 5.3.2: a result names the registry it came from. Local hits
+            # are ours; peer hits get their source in federated_search().
+            for result in results:
+                result["source"] = public_url.rstrip("/")
             referrals: list[dict[str, Any]] = []
+            remote: list[dict[str, Any]] = []
             if upstreams and mode != "none":
                 if mode == "referrals":
                     # Spec mode: hand the client the peers instead of merging.
@@ -295,16 +308,15 @@ def make_handler(
                         for u in upstreams
                     ]
                 else:
-                    results.extend(
-                        federated_search(upstreams, text, type_filter, page_size)
+                    remote = federated_search(
+                        upstreams, text, type_filter, page_size
                     )
+                    results.extend(remote)
             results.sort(key=lambda r: r.get("score", 0), reverse=True)
             response: dict[str, Any] = {
                 "query": {"text": text},
                 "results": results[: max(1, min(page_size, 100))],
-                "totalResults": total + sum(
-                    1 for r in results if "source" in r
-                ),
+                "totalResults": total + len(remote),
             }
             if referrals:
                 response["referrals"] = referrals
@@ -398,7 +410,7 @@ def main() -> int:
         "ARD registry on " + default_public_url(args.host, args.port)
         + f" (catalog: {catalog_path})"
     )
-    print(f"  manifest: GET  /.well-known/ai-catalog.json")
+    print("  manifest: GET  /.well-known/ard.json")
     print(f"  inspect:  GET  /inspect?identifier=<urn>")
     print(f"  search:   POST /search   (upstreams: {upstreams or 'none'})")
     if token:

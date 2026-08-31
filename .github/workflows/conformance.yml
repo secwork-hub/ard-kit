@@ -1,0 +1,38 @@
+name: conformance
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  conformance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The suite falls back to "skipped" without it; we want the strict check.
+      - name: Install the JSON Schema validator the suite uses
+        run: pip install jsonschema
+
+      - name: Fetch the official ARD conformance suite
+        run: git clone --depth 1 https://github.com/ards-project/ard-spec.git .ard-spec
+
+      - name: Catalog this repository
+        run: python catalogize.py --dir . --output ai-catalog.json --host ard-kit.example.com --quiet
+
+      - name: Manifest conformance
+        run: python .ard-spec/conformance/bin/conformance-test manifest ai-catalog.json
+
+      - name: Registry conformance
+        run: |
+          ARD_REGISTRY_TOKEN=ci-token python registry.py \
+            --catalog ai-catalog.json --port 8390 --domain ard-kit.example.com &
+          for _ in $(seq 1 40); do
+            curl -sf http://127.0.0.1:8390/health > /dev/null && break
+            sleep 0.25
+          done
+          python .ard-spec/conformance/bin/conformance-test registry \
+            http://127.0.0.1:8390 --header 'Authorization: Bearer ci-token'

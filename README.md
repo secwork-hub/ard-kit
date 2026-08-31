@@ -3,8 +3,9 @@
 Self-hosted [Agentic Resource Discovery (ARD)](https://agenticresourcediscovery.org/)
 for local and private resources: catalog your own scripts/tools into an
 `ai-catalog.json`, then serve it through the two surfaces the spec defines —
-a static manifest at `/.well-known/ai-catalog.json` and a dynamic
-`POST /search` endpoint.
+a static manifest at `/.well-known/ard.json` and a dynamic
+`POST /search` endpoint. Both surfaces are checked against the official ARD
+conformance suite on every push.
 
 ARD is the discovery layer that sits in front of MCP (tools), Skills
 (instructions), and A2A (agents). It answers one question: *"what capability
@@ -25,7 +26,7 @@ spec. The original registry server code was lost in a workspace cleanup;
 
 | File | Role |
 |------|------|
-| `catalogize.py` | Scans directories for `.py`/`.sh` scripts (AST docstrings, argparse flags, shell header comments), `SKILL.md` agent skills (YAML frontmatter → `application/ai-skill` entries) and `.mcp.json` MCP client configs (→ `application/mcp-server+json` per server; env values never cataloged), emits ARD entries into `ai-catalog.json` plus an `ai-catalog.inspect.json` invoke-schema sidecar. Stdlib only. |
+| `catalogize.py` | Scans directories for `.py`/`.sh` scripts (AST docstrings, argparse flags, shell header comments), `SKILL.md` agent skills (YAML frontmatter → `text/markdown; profile="urn:air:agent-skills"` entries) and `.mcp.json` MCP client configs (→ `application/mcp-server-card+json` per server; env values never cataloged), emits ARD entries into `ai-catalog.json` plus an `ai-catalog.inspect.json` invoke-schema sidecar. Stdlib only. |
 | `registry.py` | Minimal HTTP registry: serves the manifest and `POST /search` (token-overlap ranking), `POST /explore` (501 opt-out), optional `--upstreams` federation fan-out, `GET /inspect` over the sidecar, optional `--token` bearer auth. Stdlib only. |
 | `selfcheck.py` | End-to-end pipeline check: catalogize a temp dir, run search, assert ranking. |
 | `systemd/ard-registry.service` | Unit template for running the registry as a user service. |
@@ -67,7 +68,7 @@ curl -s http://127.0.0.1:8390/search \
 curl -s 'http://127.0.0.1:8390/inspect?identifier=urn:air:myhost.example.com:script:scripts:scan_subdomains'
 
 # 5. Static manifest (for crawlers / federation)
-curl -s http://127.0.0.1:8390/.well-known/ai-catalog.json
+curl -s http://127.0.0.1:8390/.well-known/ard.json
 ```
 
 The discover → inspect → run flow mirrors commercial directories like
@@ -95,8 +96,8 @@ python3 registry.py --catalog ai-catalog.json --port 8390 --token "$(openssl ran
 A token that is set but empty is rejected at startup (fail closed).
 
 Federate with peer registries — with `"federation": "auto"` (default) queries
-fan out to `--upstreams` and results merge (peer entries carry a `source`
-field and a clamped score); `"federation": "referrals"` returns the peers in
+fan out to `--upstreams` and results merge (every result names its `source`
+registry and carries a clamped score); `"federation": "referrals"` returns the peers in
 a `referrals` array instead; `"federation": "none"` stays local:
 
 ```bash
@@ -139,8 +140,11 @@ Entries keep exactly one of `url`/`data` (spec §3.4) and scalar-only
 `specVersion`/`host`/`entries` — the shape the official
 `ai-catalog.schema.json` validates.
 
-The `type` media type is free-form per the spec — registries route consumers
-by it (cf. HF Discover's `application/ai-skill` vs `application/mcp-server+json`).
+The `type` media type is free-form per the spec, but entries use a standard
+name wherever one exists — `application/mcp-server-card+json` for MCP servers,
+`text/markdown; profile="urn:air:agent-skills"` for agent skills — so any
+conformant registry routes them without a local mapping. Plain local scripts
+have no standard type yet and keep the vendor one.
 Identifiers follow the spec's Appendix C form
 (`urn:air:<publisher>:<namespace>:<name>`), and the served manifest prepends
 a self-advert entry of type `application/ai-registry+json` so peers can

@@ -153,7 +153,7 @@ def main() -> int:
         by_id = {e["identifier"]: e for e in catalog["entries"]}
         skill_id = "urn:air:localhost:skill:scripts:my-skill"
         skill = by_id[skill_id]
-        assert skill["type"] == "application/ai-skill", skill
+        assert skill["type"] == 'text/markdown; profile="urn:air:agent-skills"', skill
         assert skill["displayName"] == "deploy-hermes", skill
         assert skill["description"] == (
             "Deploys the hermes gateway stack with rollback and health checks."
@@ -174,7 +174,7 @@ def main() -> int:
         )
         # mcp entries: one per mcpServers key, stdio invoke / http url
         wx = by_id["urn:air:localhost:mcp:scripts:weather"]
-        assert wx["type"] == "application/mcp-server+json", wx
+        assert wx["type"] == "application/mcp-server-card+json", wx
         assert wx["metadata"]["invoke"] == "python3 -m weather_server", wx
         wc = by_id["urn:air:localhost:mcp:scripts:web-check"]
         assert wc["url"] == "http://127.0.0.1:9100/mcp", wc
@@ -231,14 +231,15 @@ def main() -> int:
         assert search_catalog(catalog, "zzz nomatch", None, 5) == (0, [])
         # type-filtered skill search + shell docstring search + mcp search
         _, hits = search_catalog(
-            catalog, "deploy hermes gateway", ["application/ai-skill"], 5,
+            catalog, "deploy hermes gateway",
+            ['text/markdown; profile="urn:air:agent-skills"'], 5,
         )
         assert hits and hits[0]["displayName"] == "deploy-hermes", hits
         _, hits = search_catalog(catalog, "rotate TLS certificates", None, 5)
         assert hits and hits[0]["displayName"] == "rotate_certs", hits
         _, hits = search_catalog(
             catalog, "mcp weather",
-            ["application/mcp-server+json"], 5,
+            ["application/mcp-server-card+json"], 5,
         )
         assert hits and hits[0]["displayName"] == "weather", hits
 
@@ -255,7 +256,12 @@ def main() -> int:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         base = f"http://127.0.0.1:{port}"
 
-        manifest = json.loads(urllib.request.urlopen(base + "/ai-catalog.json").read())
+        manifest = json.loads(
+            urllib.request.urlopen(base + "/.well-known/ard.json").read()
+        )
+        # the predecessor paths keep serving the same document
+        legacy = json.loads(urllib.request.urlopen(base + "/ai-catalog.json").read())
+        assert legacy == manifest, legacy
         advert = manifest["entries"][0]
         assert advert["type"] == "application/ai-registry+json", advert
         assert advert["identifier"] == "urn:air:localhost:registry:ard-kit"
@@ -277,6 +283,8 @@ def main() -> int:
         )
         found = json.loads(urllib.request.urlopen(req).read())
         assert found["results"][0]["displayName"] == "scan_subdomains", found
+        # spec 5.3.2: source is required on every result, local ones included
+        assert found["results"][0]["source"] == "http://127.0.0.1", found
 
         # a non-list filter.type is normalized away, not raised out of POST
         req = urllib.request.Request(
