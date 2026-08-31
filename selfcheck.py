@@ -140,11 +140,13 @@ def main() -> int:
             # metadata values must be scalars
             for k, v in entry.get("metadata", {}).items():
                 assert isinstance(v, (str, int, float, bool)) or v is None, (k, v)
+            # _queries() pads from the file/skill name, so the field is no
+            # longer optional: a missing one means the padding regressed.
             rq = entry.get("representativeQueries")
-            if rq is not None:
-                assert 2 <= len(rq) <= 5, rq
-                # leading entry is the natural description phrase, not a keyword
-                assert rq[0] == entry["description"], rq
+            assert rq is not None, entry["identifier"]
+            assert 2 <= len(rq) <= 5, rq
+            # leading entry is the natural description phrase, not a keyword
+            assert rq[0] == entry["description"], rq
             ids.append(entry["identifier"])
         assert len(ids) == len(set(ids)), f"identifier collision: {ids}"
         assert any("pkg.py:helper_tool" in i for i in ids), ids
