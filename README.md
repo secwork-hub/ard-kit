@@ -151,3 +151,8 @@ private entries. The upgrade path is embeddings behind the same endpoint.
 ## License
 
 MIT.
+
+## Acknowledgements
+
+Developed and hardened in [Qoder](https://qoder.com) — from the ARD v0.91
+conformance rebuild through the ultra-review cycle.
