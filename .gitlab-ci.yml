@@ -1,0 +1,38 @@
+# The public README claims "checked against the official ARD conformance
+# suite on every push" — this file is what makes that true. Stdlib only,
+# no runner beyond gitlab.com shared runners.
+stages: [check]
+
+selfcheck:
+  stage: check
+  image: python:3.11
+  script:
+    - python3 selfcheck.py
+    - curl -fsSL -o /tmp/conformance-test
+      https://raw.githubusercontent.com/ards-project/ard-spec/main/conformance/bin/conformance-test
+    - |
+      python3 - <<'PY'
+      import subprocess, sys, tempfile
+      from pathlib import Path
+
+      from selfcheck import SAMPLES
+
+      root = Path(tempfile.mkdtemp())
+      scripts = root / "scripts"
+      for name, body in SAMPLES.items():
+          p = scripts / name
+          p.parent.mkdir(parents=True, exist_ok=True)
+          p.write_text(body, encoding="utf-8")
+      subprocess.run(
+          [sys.executable, "catalogize.py", "--dir", "scripts",
+           "--output", str(root / "ai-catalog.json")],
+          cwd=root, check=True,
+      )
+      r = subprocess.run(
+          [sys.executable, "/tmp/conformance-test", "manifest",
+           str(root / "ai-catalog.json")],
+          capture_output=True, text=True, timeout=120,
+      )
+      print(r.stdout, r.stderr)
+      assert "CONFORMANCE STATUS: PASS" in r.stdout + r.stderr, "conformance failed"
+      PY
