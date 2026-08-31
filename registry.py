@@ -24,10 +24,6 @@ query fans out to upstream ARD registries and merges their results
 (fail-soft per upstream). The manifest also advertises this registry itself
 as an application/ai-registry+json entry so peers can discover its search URL.
 
-This is a faithful rebuild of the station's original legacy registry script
-(which served the internal tools catalog on 127.0.0.1:8080 and was lost in
-a workspace cleanup), aligned to the public spec instead of the private
-/ard-search shape it predated.
 
 ponytail: scorer is naive token overlap, O(n) per query — fine up to thousands
 of entries; upgrade path is an inverted index or embeddings.

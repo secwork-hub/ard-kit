@@ -13,10 +13,9 @@ mechanism.
 
 ## Why this exists
 
-This kit predates the public spec: the pieces started life (June 2026) inside
-a private environment as a private `/ard search` integration — a catalogizer
-that indexed a large pile of local scripts and a registry that served the internal
-tools catalog on `127.0.0.1:8080`. When the ARD specification was announced
+The pieces started life as a private in-house integration — a catalogizer
+over a large pile of local scripts and a registry serving them for
+intent-based lookup. When the ARD specification was announced
 (HF blog: [Agentic Resource Discovery: Let agents search](https://huggingface.co/blog/agentic-resource-discovery-launch)),
 the salvageable pieces were pulled out, generalized, and aligned to the
 spec. The original registry server code was lost in a workspace cleanup;
