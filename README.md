@@ -166,6 +166,8 @@ Each catalog entry carries the fields ARD consumers key on:
 
 `representativeQueries` lead with the natural description phrase and pad
 with keywords, so both sentence-style and token-style agent queries hit.
+Every entry carries the field: when a resource offers no keywords, the file
+or skill name is split to pad the list, which is always 2–5 phrases.
 Entries keep exactly one of `url`/`data` (spec §3.4) and scalar-only
 `metadata` values, and the manifest envelope carries only
 `specVersion`/`host`/`entries` — the shape the official

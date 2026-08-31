@@ -311,6 +311,26 @@ def _skipped(filepath: Path) -> bool:
     )
 
 
+def _queries(primary: str, extras: list[str], fallback: str) -> list[str]:
+    """Build the 2-5 representativeQueries the spec schema wants.
+
+    Lead with the natural description phrase (what an agent actually asks),
+    pad with keywords so token search still hits, and split the file or skill
+    name when a resource offers nothing else. Returns [] if even that leaves
+    a single phrase — the caller then omits the field instead of shipping a
+    list the schema rejects.
+    """
+    name_words = fallback.replace("-", " ").replace("_", " ").replace(".", " ").split()
+    out: list[str] = []
+    for candidate in [primary, *extras, *name_words]:
+        candidate = candidate.strip()
+        if candidate and candidate not in out:
+            out.append(candidate)
+        if len(out) == 5:
+            break
+    return out if len(out) >= 2 else []
+
+
 def _script_entry(
     filepath: Path,
     root: Path,
@@ -323,12 +343,7 @@ def _script_entry(
 ) -> dict[str, Any]:
     """Entry dict shared by .py and .sh scripts."""
     rel = filepath.relative_to(root) if filepath.is_relative_to(root) else filepath
-    # Spec schema wants 2-5 representativeQueries: lead with the natural
-    # description phrase (what an agent would actually ask), pad with
-    # keywords so token search still hits.
-    rq = ([short_desc] + keywords[:4])[:5]
-    if len(rq) < 2:
-        rq = (rq + [w for w in filepath.stem.split("_") if w and w not in rq])[:5]
+    rq = _queries(short_desc, keywords[:4], filepath.stem)
     return {
         "@context": "https://agenticresourcediscovery.org/context/v1",
         "identifier": _make_identifier(filepath, root, domain, keep_suffix=keep_suffix),
@@ -459,7 +474,7 @@ def catalog_directory(
                 "url": server_url or f"file://{filepath}",
                 "tags": ["mcp", *name.lower().replace("-", " ").split()][:10],
                 "aliases": [name],
-                "representativeQueries": [desc, name, f"mcp {name}"][:5],
+                "representativeQueries": _queries(desc, [name, f"mcp {name}"], name),
                 "metadata": {
                     "keywords": f"mcp, {name}",
                     "invoke": invoke,
@@ -491,7 +506,7 @@ def catalog_directory(
             else skill_dir
         )
         identifier = _make_identifier(skill_dir, root, domain, "skill")
-        rq = ([desc] + keywords[:4])[:5]
+        rq = _queries(desc, keywords[:4], name)
         aliases = [name] if name == skill_dir.name else [name, skill_dir.name]
         entries.append({
             "@context": "https://agenticresourcediscovery.org/context/v1",
