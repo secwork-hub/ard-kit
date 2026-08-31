@@ -214,8 +214,13 @@ def main() -> int:
         assert total >= 1 and 0 <= hits[0]["score"] <= 100, hits[0]
         # default advert URL must be reachable, not a literal brace string
         assert default_public_url("127.0.0.1", 8390) == "http://127.0.0.1:8390"
-        # a catalog-supplied score must not override the computed rank
-        poisoned = {"entries": [{**catalog["entries"][0], "score": 999}]}
+        # a catalog-supplied score must not override the computed rank.
+        # Poison the entry the query actually matches: entries[0] is a
+        # different file, zero hits, and the assert would IndexError.
+        scan_entry = next(
+            e for e in catalog["entries"] if e["displayName"] == "scan_subdomains"
+        )
+        poisoned = {"entries": [{**scan_entry, "score": 999}]}
         _, phits = search_catalog(poisoned, "enumerate subdomains", None, 5)
         assert phits[0]["score"] <= 100, phits[0]
         _, hits = search_catalog(
