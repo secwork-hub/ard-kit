@@ -17,9 +17,15 @@ HERE = Path(__file__).parent
 SAMPLES = {
     "scan_subdomains.py": (
         '"""Enumerate subdomains via passive certificate sources."""\n'
+        "import argparse\n"
         "import sys\n\n\n"
         "def main() -> int:\n"
-        '    print("scanning", sys.argv[1:])\n'
+        "    parser = argparse.ArgumentParser()\n"
+        "    parser.add_argument('domain', help='target domain to enumerate')\n"
+        "    parser.add_argument('--limit', type=int, default=100,\n"
+        "                        help='max results to return')\n"
+        "    args = parser.parse_args()\n"
+        '    print("scanning", args.domain)\n'
         "    return 0\n\n\n"
         'if __name__ == "__main__":\n'
         "    raise SystemExit(main())\n"
@@ -81,9 +87,22 @@ def main() -> int:
             rq = entry.get("representativeQueries")
             if rq is not None:
                 assert 2 <= len(rq) <= 5, rq
+                # leading entry is the natural description phrase, not a keyword
+                assert rq[0] == entry["description"], rq
             ids.append(entry["identifier"])
         assert len(ids) == len(set(ids)), f"identifier collision: {ids}"
         assert any("pkg.py:helper_tool" in i for i in ids), ids
+
+        # 2b. inspect sidecar: invoke schema from argparse add_argument calls
+        sidecar = json.loads(out.with_suffix(".inspect.json").read_text())
+        scan_id = "urn:air:localhost:script:scripts:scan_subdomains"
+        schema = sidecar[scan_id]
+        assert schema["invoke"] == "python3 scripts/scan_subdomains.py", schema
+        assert schema["arguments"][0] == {
+            "name": "domain", "kind": "positional",
+            "help": "target domain to enumerate",
+        }, schema
+        assert schema["arguments"][1]["name"] == "--limit", schema
 
         # 3. search (library-level, no server needed for the check)
         sys.path.insert(0, str(HERE))
@@ -134,9 +153,43 @@ def main() -> int:
         )
         found = json.loads(urllib.request.urlopen(req).read())
         assert found["results"][0]["displayName"] == "scan_subdomains", found
+
+        # 4b. /inspect endpoint: known identifier -> invoke schema, unknown -> 404
+        insp = json.loads(
+            urllib.request.urlopen(base + "/inspect?identifier=" + scan_id).read()
+        )
+        assert insp["arguments"][0]["name"] == "domain", insp
+        try:
+            urllib.request.urlopen(base + "/inspect?identifier=urn:air:nope")
+            raise AssertionError("inspect should 404 on unknown identifier")
+        except urllib.error.HTTPError as e:
+            assert e.code == 404, e.code
         server.shutdown()
 
-    print("selfcheck OK: catalogize -> urn:air entries, ranking, manifest advert, explore 501")
+        # 5. bearer token: everything except /health locked behind it
+        server2 = ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            make_handler(out, "localhost", "http://127.0.0.1", [], "sekrit"),
+        )
+        port2 = server2.server_address[1]
+        threading.Thread(target=server2.serve_forever, daemon=True).start()
+        base2 = f"http://127.0.0.1:{port2}"
+        urllib.request.urlopen(base2 + "/health")  # open by design
+        try:
+            urllib.request.urlopen(base2 + "/ai-catalog.json")
+            raise AssertionError("manifest should 401 without bearer token")
+        except urllib.error.HTTPError as e:
+            assert e.code == 401, e.code
+        ok = urllib.request.Request(
+            base2 + "/ai-catalog.json", headers={"Authorization": "Bearer sekrit"}
+        )
+        assert json.loads(urllib.request.urlopen(ok).read())["specVersion"] == "1.0"
+        server2.shutdown()
+
+    print(
+        "selfcheck OK: catalogize -> urn:air entries + inspect sidecar, "
+        "ranking, manifest advert, explore 501, /inspect, bearer auth"
+    )
     return 0
 
 

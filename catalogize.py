@@ -25,6 +25,7 @@ import json
 import os
 import re
 import sys
+import textwrap
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,8 @@ SKIP_DIRS = frozenset(
         ".ruff_cache",
         "site-packages",
         ".cache",
+        "vendor",
+        "tests",
     }
 )
 SKIP_PREFIXES = ("test_", "_test_", "__")
@@ -134,22 +137,42 @@ def _extract_keywords(docstring: str, filepath: Path) -> list[str]:
     return unique[:15]
 
 
-def _extract_argparse_info(filepath: Path) -> str | None:
-    """Try to extract a one-line usage hint from argparse setup."""
+def _extract_argparse_args(filepath: Path) -> list[dict[str, Any]]:
+    """Best-effort CLI argument list from add_argument() calls (static only).
+
+    Feeds the /inspect invoke schema: [{name, kind, help}]. Literal keyword
+    args only — variables and concatenations are skipped, so the schema is
+    conservative rather than wrong.
+    """
     try:
         source = filepath.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
-
-    # Look for "Usage:" in argparse or add_argument calls
-    m = re.search(
-        r'(?:usage\s*=\s*|description\s*=\s*)["\'](.{10,120})["\']',
-        source,
-    )
-    if m:
-        return m.group(1)
-
-    return None
+        tree = ast.parse(source, filename=str(filepath))
+    except (OSError, SyntaxError):
+        return []
+    args: list[dict[str, Any]] = []
+    for node in ast.walk(tree):
+        if (
+            not isinstance(node, ast.Call)
+            or not isinstance(node.func, ast.Attribute)
+            or node.func.attr != "add_argument"
+        ):
+            continue
+        names = [a.value for a in node.args if isinstance(a, ast.Constant)]
+        if not names:
+            continue
+        help_text = ""
+        for kw in node.keywords:
+            if kw.arg == "help" and isinstance(kw.value, ast.Constant):
+                help_text = str(kw.value.value)
+        positional = not names[0].startswith("-")
+        args.append(
+            {
+                "name": names[0],
+                "kind": "positional" if positional else "option",
+                "help": textwrap.dedent(help_text).strip()[:200],
+            }
+        )
+    return args
 
 
 def _should_skip(filepath: Path) -> bool:
@@ -185,12 +208,17 @@ def catalog_directory(
     scan_dir: Path,
     root: Path,
     domain: str = "localhost",
-) -> list[dict[str, Any]]:
-    """Scan a directory for .py files and generate ARD entries."""
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Scan a directory for .py files and generate ARD entries.
+
+    Returns (entries, inspect_schemas) — the schemas feed the registry's
+    /inspect endpoint via a sidecar file (spec metadata stays scalar-only).
+    """
     entries: list[dict[str, Any]] = []
+    schemas: dict[str, Any] = {}
 
     if not scan_dir.exists():
-        return entries
+        return entries, schemas
 
     for filepath in sorted(scan_dir.rglob("*.py")):
         # rglob matches directories named *.py too.
@@ -209,7 +237,7 @@ def catalog_directory(
             short_desc = filepath.stem.replace("_", " ").replace("-", " ").capitalize()
 
         keywords = _extract_keywords(docstring, filepath)
-        usage_hint = _extract_argparse_info(filepath)
+        cli_args = _extract_argparse_args(filepath)
 
         identifier = _make_identifier(filepath, root, domain)
 
@@ -219,8 +247,10 @@ def catalog_directory(
         )
         invoke_cmd = f"python3 {rel_to_workspace}"
 
-        # Spec schema wants 2-5 representativeQueries; backfill from the stem.
-        rq = keywords[:5]
+        # Spec schema wants 2-5 representativeQueries: lead with the natural
+        # description phrase (what an agent would actually ask), pad with
+        # keywords so token search still hits.
+        rq = ([short_desc] + keywords[:4])[:5]
         if len(rq) < 2:
             rq = (rq + [w for w in filepath.stem.split("_") if w and w not in rq])[:5]
 
@@ -241,12 +271,16 @@ def catalog_directory(
                 "path": str(rel_to_workspace),
                 "workspace": str(root),
                 "docstring": docstring[:500] if docstring else "",
-                **({"usage_hint": usage_hint} if usage_hint else {}),
             },
         }
         entries.append(entry)
+        schemas[identifier] = {
+            "invoke": invoke_cmd,
+            "description": short_desc,
+            "arguments": cli_args,
+        }
 
-    return entries
+    return entries, schemas
 
 
 def main() -> int:
@@ -300,9 +334,11 @@ def main() -> int:
 
     # Collect entries from all directories
     all_entries: list[dict[str, Any]] = []
+    all_schemas: dict[str, Any] = {}
     for scan_dir in scan_dirs:
-        entries = catalog_directory(scan_dir, workspace, args.domain)
+        entries, schemas = catalog_directory(scan_dir, workspace, args.domain)
         all_entries.extend(entries)
+        all_schemas.update(schemas)
 
     # Deduplicate by identifier
     seen: set[str] = set()
@@ -335,6 +371,14 @@ def main() -> int:
         json.dumps(catalog, indent=2, ensure_ascii=False), encoding="utf-8"
     )
     os.replace(tmp_path, output_path)
+
+    # Invoke-schema sidecar for the registry's GET /inspect endpoint.
+    inspect_path = output_path.with_suffix(".inspect.json")
+    tmp_path = inspect_path.with_suffix(".tmp")
+    tmp_path.write_text(
+        json.dumps(all_schemas, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    os.replace(tmp_path, inspect_path)
 
     if not args.quiet:
         print(f"Cataloged {len(deduped)} scripts from {len(scan_dirs)} directories")

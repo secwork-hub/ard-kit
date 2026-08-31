@@ -8,6 +8,13 @@ the ARD spec defines:
   - dynamic search:   POST /search   {"query": {"text": ..., "filter": {...}}}
   - explore:          POST /explore  -> 501 (spec allows non-federating opt-out)
 
+Extension (monid-style discover -> inspect -> run):
+
+  - invoke schema:    GET  /inspect?identifier=<urn>  -> invoke + CLI arguments
+    (served from the ai-catalog.inspect.json sidecar catalogize.py writes)
+  - optional auth:    --token requires `Authorization: Bearer <token>` on
+    every endpoint except /health
+
 Search is a stdlib token-overlap scorer over displayName, description, tags,
 aliases and representativeQueries. The catalog file is re-read on every
 request, so re-running catalogize.py is picked up without a restart.
@@ -37,6 +44,7 @@ import json
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -152,7 +160,10 @@ def make_handler(
     domain: str,
     public_url: str,
     upstreams: list[str],
+    token: str | None = None,
 ) -> type[BaseHTTPRequestHandler]:
+    inspect_path = catalog_path.with_suffix(".inspect.json")
+
     class Handler(BaseHTTPRequestHandler):
         def _send(self, code: int, payload: Any) -> None:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -162,7 +173,20 @@ def make_handler(
             self.end_headers()
             self.wfile.write(body)
 
+        def _authorized(self) -> bool:
+            # /health stays open so watchdogs/systemd can liveness-check
+            # without carrying the token.
+            if token is None or self.path.split("?", 1)[0] in ("/", "/health"):
+                return True
+            auth = self.headers.get("Authorization", "")
+            if auth == f"Bearer {token}":
+                return True
+            self._send(401, {"error": "invalid or missing bearer token"})
+            return False
+
         def do_GET(self) -> None:  # noqa: N802 — http.server API
+            if not self._authorized():
+                return
             if self.path in ("/.well-known/ai-catalog.json", "/ai-catalog.json"):
                 try:
                     catalog = load_catalog(catalog_path)
@@ -175,6 +199,24 @@ def make_handler(
                     + catalog.get("entries", []),
                 }
                 self._send(200, catalog)
+            elif self.path == "/inspect" or self.path.startswith("/inspect?"):
+                parsed = urllib.parse.urlparse(self.path)
+                ident = urllib.parse.parse_qs(parsed.query).get("identifier", [""])[0]
+                if not ident:
+                    self._send(400, {"error": "identifier query param is required"})
+                    return
+                try:
+                    schemas = json.loads(inspect_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    # Sidecar is an ard-kit extension; without it inspect is
+                    # not implemented rather than broken.
+                    self._send(501, {"error": "no inspect sidecar next to catalog"})
+                    return
+                schema = schemas.get(ident) if isinstance(schemas, dict) else None
+                if schema is None:
+                    self._send(404, {"error": f"unknown identifier: {ident}"})
+                    return
+                self._send(200, {"identifier": ident, **schema})
             elif self.path in ("/", "/health"):
                 self._send(200, {"status": "ok", "catalog": str(catalog_path)})
             else:
@@ -195,6 +237,8 @@ def make_handler(
                 return None
 
         def do_POST(self) -> None:  # noqa: N802 — http.server API
+            if not self._authorized():
+                return
             if self.path == "/explore":
                 # Spec: registries MAY decline explore; 501 says so.
                 self._send(501, {"error": "explore not implemented"})
@@ -281,6 +325,11 @@ def main() -> int:
         default="",
         help="Comma-separated peer ARD registry base URLs to federate with.",
     )
+    parser.add_argument(
+        "--token",
+        default=None,
+        help="If set, require this bearer token on all endpoints except /health.",
+    )
     args = parser.parse_args()
 
     public_url = args.public_url or f"http://{args.host}:{args.port}"
@@ -312,11 +361,14 @@ def main() -> int:
 
     server = ThreadingHTTPServer(
         (args.host, args.port),
-        make_handler(catalog_path, args.domain, public_url, upstreams),
+        make_handler(catalog_path, args.domain, public_url, upstreams, args.token),
     )
     print(f"ARD registry on http://{args.host}:{args.port} (catalog: {catalog_path})")
     print(f"  manifest: GET  /.well-known/ai-catalog.json")
+    print(f"  inspect:  GET  /inspect?identifier=<urn>")
     print(f"  search:   POST /search   (upstreams: {upstreams or 'none'})")
+    if args.token:
+        print("  auth:     bearer token required (except /health)")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

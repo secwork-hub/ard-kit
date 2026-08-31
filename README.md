@@ -1,5 +1,7 @@
 # ard-kit
 
+[![selfcheck](https://github.com/ameobius-ai/ard-kit/actions/workflows/selfcheck.yml/badge.svg)](https://github.com/ameobius-ai/ard-kit/actions/workflows/selfcheck.yml)
+
 Self-hosted [Agentic Resource Discovery (ARD)](https://agenticresourcediscovery.org/)
 for local and private resources: catalog your own scripts/tools into an
 `ai-catalog.json`, then serve it through the two surfaces the spec defines —
@@ -26,8 +28,8 @@ spec. The original registry server code was lost in a workspace cleanup;
 
 | File | Role |
 |------|------|
-| `catalogize.py` | Scans directories for `.py` scripts, extracts docstrings/keywords via AST, emits ARD entries into `ai-catalog.json`. Stdlib only. |
-| `registry.py` | Minimal HTTP registry: serves the manifest and `POST /search` (token-overlap ranking), `POST /explore` (501 opt-out), optional `--upstreams` federation fan-out. Stdlib only. |
+| `catalogize.py` | Scans directories for `.py` scripts, extracts docstrings/keywords via AST, emits ARD entries into `ai-catalog.json` plus an `ai-catalog.inspect.json` invoke-schema sidecar (argparse flags). Stdlib only. |
+| `registry.py` | Minimal HTTP registry: serves the manifest and `POST /search` (token-overlap ranking), `POST /explore` (501 opt-out), optional `--upstreams` federation fan-out, `GET /inspect` over the sidecar, optional `--token` bearer auth. Stdlib only. |
 | `selfcheck.py` | End-to-end pipeline check: catalogize a temp dir, run search, assert ranking. |
 | `systemd/ard-registry.service` | Unit template for running the registry as a user service. |
 
@@ -47,8 +49,24 @@ curl -s http://127.0.0.1:8080/search \
   -H 'Content-Type: application/json' \
   -d '{"query": {"text": "scan subdomains"}, "pageSize": 5}'
 
-# 4. Static manifest (for crawlers / federation)
+# 4. Inspect before running (invoke command + CLI arguments)
+curl -s 'http://127.0.0.1:8080/inspect?identifier=urn:air:myhost.example.com:script:scripts:scan_subdomains'
+
+# 5. Static manifest (for crawlers / federation)
 curl -s http://127.0.0.1:8080/.well-known/ai-catalog.json
+```
+
+The discover → inspect → run flow mirrors commercial directories like
+monid.ai, minus the marketplace: `POST /search` finds the capability,
+`GET /inspect?identifier=<urn>` returns its invoke command and parsed
+argparse flags (404 for unknown identifiers, 501 when the sidecar is
+absent), and the run itself stays with your shell.
+
+Require a bearer token on every endpoint except `/health` when the registry
+leaves loopback:
+
+```bash
+python3 registry.py --catalog ai-catalog.json --port 8080 --token "$(openssl rand -hex 16)"
 ```
 
 Federate with peer registries — with `"federation": "auto"` (default) queries
@@ -81,11 +99,16 @@ Each catalog entry carries the fields ARD consumers key on:
   "url": "file:///path/to/scripts/scan_subdomains.py",
   "tags": ["scan", "subdomains", "recon"],
   "aliases": ["scan_subdomains"],
-  "representativeQueries": ["scan", "subdomains"],
+  "representativeQueries": [
+    "Enumerate subdomains via passive sources",
+    "scan", "subdomains", "recon"
+  ],
   "metadata": { "invoke": "python3 scripts/scan_subdomains.py", ... }
 }
 ```
 
+`representativeQueries` lead with the natural description phrase and pad
+with keywords, so both sentence-style and token-style agent queries hit.
 Entries keep exactly one of `url`/`data` (spec §3.4) and scalar-only
 `metadata` values, and the manifest envelope carries only
 `specVersion`/`host`/`entries` — the shape the official
