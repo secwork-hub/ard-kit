@@ -165,14 +165,17 @@ def _should_skip(filepath: Path) -> bool:
     return False
 
 
-def _make_identifier(filepath: Path, root: Path) -> str:
-    """Generate a stable URN identifier from file path."""
+def _make_identifier(filepath: Path, root: Path, domain: str) -> str:
+    """Generate a stable URN identifier from file path.
+
+    ARD v0.91 Appendix C form: urn:air:<publisher>:<namespace>:<name>.
+    """
     try:
         rel = filepath.relative_to(root)
     except ValueError:
         rel = filepath
     slug = str(rel).replace("/", ":").replace("\\", ":").replace(".py", "")
-    return f"local:script:{slug}"
+    return f"urn:air:{domain}:script:{slug}"
 
 
 def catalog_directory(
@@ -202,7 +205,7 @@ def catalog_directory(
         keywords = _extract_keywords(docstring, filepath)
         usage_hint = _extract_argparse_info(filepath)
 
-        identifier = _make_identifier(filepath, root)
+        identifier = _make_identifier(filepath, root, domain)
 
         # Build the invoke command
         rel_to_workspace = (
@@ -211,6 +214,7 @@ def catalog_directory(
         invoke_cmd = f"python3 {rel_to_workspace}"
 
         entry: dict[str, Any] = {
+            "@context": "https://agenticresourcediscovery.org/context/v1",
             "identifier": identifier,
             "displayName": filepath.stem,
             "description": short_desc,

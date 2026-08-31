@@ -27,7 +27,7 @@ spec. The original registry server code was lost in a workspace cleanup;
 | File | Role |
 |------|------|
 | `catalogize.py` | Scans directories for `.py` scripts, extracts docstrings/keywords via AST, emits ARD entries into `ai-catalog.json`. Stdlib only. |
-| `registry.py` | Minimal HTTP registry: serves the manifest and `POST /search` (token-overlap ranking). Stdlib only. |
+| `registry.py` | Minimal HTTP registry: serves the manifest and `POST /search` (token-overlap ranking), `POST /explore` (501 opt-out), optional `--upstreams` federation fan-out. Stdlib only. |
 | `selfcheck.py` | End-to-end pipeline check: catalogize a temp dir, run search, assert ranking. |
 | `systemd/ard-registry.service` | Unit template for running the registry as a user service. |
 
@@ -51,6 +51,15 @@ curl -s http://127.0.0.1:8080/search \
 curl -s http://127.0.0.1:8080/.well-known/ai-catalog.json
 ```
 
+Federate with peer registries — queries fan out to `--upstreams` and results
+merge (entries from peers carry a `source` field; `"federation": "none"` in
+the request disables it):
+
+```bash
+python3 registry.py --catalog ai-catalog.json --port 8080 \
+  --upstreams https://peer.example.com
+```
+
 Self-check the whole pipeline:
 
 ```bash
@@ -63,7 +72,8 @@ Each catalog entry carries the fields ARD consumers key on:
 
 ```json
 {
-  "identifier": "local:script:scripts:scan_subdomains",
+  "@context": "https://agenticresourcediscovery.org/context/v1",
+  "identifier": "urn:air:myhost.example.com:script:scripts:scan_subdomains",
   "displayName": "scan_subdomains",
   "description": "Enumerate subdomains via passive sources",
   "type": "application/vnd.ard-kit.script+json",
@@ -77,6 +87,12 @@ Each catalog entry carries the fields ARD consumers key on:
 
 The `type` media type is free-form per the spec — registries route consumers
 by it (cf. HF Discover's `application/ai-skill` vs `application/mcp-server+json`).
+Identifiers follow the spec's Appendix C form
+(`urn:air:<publisher>:<namespace>:<name>`), and the served manifest prepends
+a self-advert entry of type `application/ai-registry+json` so peers can
+discover this registry's search base URL. Search results carry a `score` in
+the spec's 0–100 relevance band (relevance only — ARD decouples trust into
+the trust manifest, §4.5).
 
 ## Prior art / positioning
 
