@@ -5,9 +5,13 @@
 ard-kit indexes **local, operator-curated directories** and proposes — never
 executes — commands. The security boundary is the user account running it:
 
-- The HTTP registry binds to `127.0.0.1` by default and has no TLS. Do **not**
-  bind it to a non-loopback interface or tunnel it; put a hardened reverse
-  proxy in front if remote access is ever required.
+- The HTTP registry binds to loopback only by default and has no TLS. Do
+  **not** bind it to a non-loopback interface or tunnel it; put a hardened
+  reverse proxy in front if remote access is ever required.
+- **WSL2 caveat:** on WSL the loopback boundary is softer than on bare metal —
+  with mirrored networking or `localhostForwarding=true`, Windows processes
+  on the host can reach a loopback-bound service inside the VM. Treat the
+  combined Windows+WSL machine as the trust boundary, not the WSL distro.
 - `/health` is intentionally unauthenticated (liveness only).
 - Federation (`--upstreams`) is **opt-in**. Enabling it sends every search
   query to the configured peers; only add peers you trust.
