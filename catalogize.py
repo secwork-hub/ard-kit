@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
 import re
 import sys
 from datetime import datetime, timezone
@@ -174,7 +175,9 @@ def _make_identifier(filepath: Path, root: Path, domain: str) -> str:
         rel = filepath.relative_to(root)
     except ValueError:
         rel = filepath
-    slug = str(rel).replace("/", ":").replace("\\", ":").replace(".py", "")
+    # with_suffix strips only the trailing .py; escape ":" so path segments
+    # cannot collide with the URN separator.
+    slug = ":".join(p.replace(":", "%3A") for p in rel.with_suffix("").parts)
     return f"urn:air:{domain}:script:{slug}"
 
 
@@ -190,6 +193,9 @@ def catalog_directory(
         return entries
 
     for filepath in sorted(scan_dir.rglob("*.py")):
+        # rglob matches directories named *.py too.
+        if not filepath.is_file():
+            continue
         # Skip files in excluded directories
         if any(part in SKIP_DIRS for part in filepath.parts):
             continue
@@ -213,28 +219,29 @@ def catalog_directory(
         )
         invoke_cmd = f"python3 {rel_to_workspace}"
 
+        # Spec schema wants 2-5 representativeQueries; backfill from the stem.
+        rq = keywords[:5]
+        if len(rq) < 2:
+            rq = (rq + [w for w in filepath.stem.split("_") if w and w not in rq])[:5]
+
         entry: dict[str, Any] = {
             "@context": "https://agenticresourcediscovery.org/context/v1",
             "identifier": identifier,
             "displayName": filepath.stem,
             "description": short_desc,
             "type": ENTRY_TYPE,
+            # Spec 3.4: exactly one of url/data — keep url, invoke lives in metadata.
             "url": f"file://{filepath}",
             "tags": keywords[:10],
             "aliases": [filepath.stem],
-            "representativeQueries": keywords[:5],
+            **({"representativeQueries": rq} if len(rq) >= 2 else {}),
             "metadata": {
-                "keywords": keywords,
+                "keywords": ", ".join(keywords),
                 "invoke": invoke_cmd,
                 "path": str(rel_to_workspace),
                 "workspace": str(root),
                 "docstring": docstring[:500] if docstring else "",
                 **({"usage_hint": usage_hint} if usage_hint else {}),
-            },
-            "data": {
-                "name": filepath.stem,
-                "description": short_desc,
-                "invoke": invoke_cmd,
             },
         }
         entries.append(entry)
@@ -311,7 +318,9 @@ def main() -> int:
         output_path = workspace / output_path
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Write catalog
+    # Write catalog — spec schema allows only specVersion/host/entries at the
+    # top level; bookkeeping goes to stderr. Atomic swap so a registry reading
+    # the file concurrently never sees a partial write.
     catalog = {
         "specVersion": "1.0",
         "host": {
@@ -319,18 +328,18 @@ def main() -> int:
             "identifier": f"did:web:{args.domain}",
         },
         "entries": deduped,
-        "generatedAt": datetime.now(timezone.utc).isoformat(),
-        "source": "catalogize.py",
-        "scannedDirs": [str(d.relative_to(workspace)) for d in scan_dirs],
-        "totalEntries": len(deduped),
     }
 
-    output_path.write_text(
+    tmp_path = output_path.with_suffix(".tmp")
+    tmp_path.write_text(
         json.dumps(catalog, indent=2, ensure_ascii=False), encoding="utf-8"
     )
+    os.replace(tmp_path, output_path)
 
     if not args.quiet:
         print(f"Cataloged {len(deduped)} scripts from {len(scan_dirs)} directories")
+        print(f"Generated: {datetime.now(timezone.utc).isoformat()}")
+        print(f"Scanned: {[str(d.relative_to(workspace)) for d in scan_dirs]}")
         print(f"Output: {output_path}")
         # Show top 10 by keyword richness
         top = sorted(deduped, key=lambda e: len(e.get("tags", [])), reverse=True)[:5]

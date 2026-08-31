@@ -71,7 +71,8 @@ def search_catalog(
     text: str,
     type_filter: list[str] | None,
     page_size: int,
-) -> list[dict[str, Any]]:
+) -> tuple[int, list[dict[str, Any]]]:
+    """Return (total matches, first page of results)."""
     qtokens = _tokens(text)
     results = []
     for entry in catalog.get("entries", []):
@@ -85,10 +86,11 @@ def search_catalog(
     # ponytail: raw weight sum can exceed 1.0 when a query hits several
     # fields; the spec only fixes the 0-100 band, so we clamp instead of
     # calibrating. Add per-field normalization if scores feel saturated.
-    return [
+    page = [
         {"score": min(100, round(100 * s)), **entry}
         for s, entry in results[: max(1, min(page_size, 100))]
     ]
+    return len(results), page
 
 
 def federated_search(
@@ -108,13 +110,24 @@ def federated_search(
         req = urllib.request.Request(
             url, data=body, headers={"Content-Type": "application/json"}
         )
+        # Guard the whole per-upstream block: a peer answering with valid JSON
+        # of the wrong shape must skip, not take down the local search.
         try:
             with urllib.request.urlopen(req, timeout=3) as resp:
                 payload = json.loads(resp.read().decode("utf-8"))
-        except (urllib.error.URLError, OSError, json.JSONDecodeError, ValueError):
+            if not isinstance(payload, dict):
+                continue
+            for result in payload.get("results") or []:
+                if not isinstance(result, dict):
+                    continue
+                # Never trust a peer's score: clamp into the documented band.
+                try:
+                    s = min(100, max(0, int(float(result.get("score", 0)))))
+                except (TypeError, ValueError):
+                    s = 0
+                merged.append({**result, "score": s, "source": base.rstrip("/")})
+        except (urllib.error.URLError, OSError, ValueError):
             continue
-        for result in payload.get("results", []):
-            merged.append({**result, "source": base.rstrip("/")})
     return merged
 
 
@@ -160,7 +173,6 @@ def make_handler(
                     **catalog,
                     "entries": [registry_entry(domain, public_url)]
                     + catalog.get("entries", []),
-                    "totalEntries": catalog.get("totalEntries", 0) + 1,
                 }
                 self._send(200, catalog)
             elif self.path in ("/", "/health"):
@@ -171,6 +183,13 @@ def make_handler(
         def _read_request(self) -> dict[str, Any] | None:
             try:
                 length = int(self.headers.get("Content-Length", 0))
+            except ValueError:
+                return None
+            # ponytail: 1 MiB cap — search bodies are small; raise if a legit
+            # client ever needs more. Also rejects negative/absurd lengths.
+            if not 0 <= length <= 1_048_576:
+                return None
+            try:
                 return json.loads(self.rfile.read(length) or b"{}")
             except (ValueError, json.JSONDecodeError):
                 return None
@@ -184,35 +203,51 @@ def make_handler(
                 self._send(404, {"error": "not found"})
                 return
             req = self._read_request()
-            if req is None:
+            if not isinstance(req, dict):
                 self._send(400, {"error": "invalid JSON body"})
                 return
             query = req.get("query") or {}
+            if not isinstance(query, dict):
+                self._send(400, {"error": "query must be an object"})
+                return
             text = str(query.get("text", "")).strip()
             if not text:
                 self._send(400, {"error": "query.text is required"})
                 return
             try:
+                page_size = int(req.get("pageSize") or 10)
+            except (TypeError, ValueError):
+                self._send(400, {"error": "pageSize must be an integer"})
+                return
+            filt = query.get("filter") or {}
+            type_filter = filt.get("type") if isinstance(filt, dict) else None
+            try:
                 catalog = load_catalog(catalog_path)
             except (OSError, json.JSONDecodeError) as exc:
                 self._send(500, {"error": f"catalog unreadable: {exc}"})
                 return
-            type_filter = (query.get("filter") or {}).get("type")
-            page_size = int(req.get("pageSize", 10))
-            results = search_catalog(catalog, text, type_filter, page_size)
-            if upstreams and str(req.get("federation", "auto")) != "none":
-                results.extend(
-                    federated_search(upstreams, text, type_filter, page_size)
-                )
+            mode = str(req.get("federation", "auto"))
+            total, results = search_catalog(catalog, text, type_filter, page_size)
+            referrals: list[dict[str, Any]] = []
+            if upstreams and mode != "none":
+                if mode == "referrals":
+                    # Spec mode: hand the client the peers instead of merging.
+                    referrals = [registry_entry(domain, u) for u in upstreams]
+                else:
+                    results.extend(
+                        federated_search(upstreams, text, type_filter, page_size)
+                    )
             results.sort(key=lambda r: r.get("score", 0), reverse=True)
-            self._send(
-                200,
-                {
-                    "query": {"text": text},
-                    "results": results[: max(1, min(page_size, 100))],
-                    "totalResults": len(results),
-                },
-            )
+            response: dict[str, Any] = {
+                "query": {"text": text},
+                "results": results[: max(1, min(page_size, 100))],
+                "totalResults": total + sum(
+                    1 for r in results if "source" in r
+                ),
+            }
+            if referrals:
+                response["referrals"] = referrals
+            self._send(200, response)
 
         def log_message(self, fmt: str, *args: Any) -> None:
             print(f"{self.address_string()} {fmt % args}", file=sys.stderr)
@@ -250,6 +285,22 @@ def main() -> int:
 
     public_url = args.public_url or f"http://{args.host}:{args.port}"
     upstreams = [u for u in (u.strip() for u in args.upstreams.split(",")) if u]
+    bad = [u for u in upstreams if not u.startswith(("http://", "https://"))]
+    if bad:
+        print(f"WARNING: skipping non-http upstreams: {bad}", file=sys.stderr)
+        upstreams = [u for u in upstreams if u not in bad]
+    if upstreams and args.public_url is None:
+        print(
+            "WARNING: --upstreams set but --public-url not given; peers will "
+            "see a loopback self-advert URL",
+            file=sys.stderr,
+        )
+    if args.domain == "localhost":
+        print(
+            "WARNING: --domain defaults to localhost; use your real FQDN for "
+            "catalogs meant to federate",
+            file=sys.stderr,
+        )
 
     catalog_path = Path(args.catalog)
     if not catalog_path.exists():

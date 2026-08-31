@@ -51,13 +51,14 @@ curl -s http://127.0.0.1:8080/search \
 curl -s http://127.0.0.1:8080/.well-known/ai-catalog.json
 ```
 
-Federate with peer registries — queries fan out to `--upstreams` and results
-merge (entries from peers carry a `source` field; `"federation": "none"` in
-the request disables it):
+Federate with peer registries — with `"federation": "auto"` (default) queries
+fan out to `--upstreams` and results merge (peer entries carry a `source`
+field and a clamped score); `"federation": "referrals"` returns the peers in
+a `referrals` array instead; `"federation": "none"` stays local:
 
 ```bash
 python3 registry.py --catalog ai-catalog.json --port 8080 \
-  --upstreams https://peer.example.com
+  --upstreams https://peer.example.com --public-url https://me.example.com
 ```
 
 Self-check the whole pipeline:
@@ -80,10 +81,15 @@ Each catalog entry carries the fields ARD consumers key on:
   "url": "file:///path/to/scripts/scan_subdomains.py",
   "tags": ["scan", "subdomains", "recon"],
   "aliases": ["scan_subdomains"],
-  "representativeQueries": ["scan", "subdomains", "recon"],
+  "representativeQueries": ["scan", "subdomains"],
   "metadata": { "invoke": "python3 scripts/scan_subdomains.py", ... }
 }
 ```
+
+Entries keep exactly one of `url`/`data` (spec §3.4) and scalar-only
+`metadata` values, and the manifest envelope carries only
+`specVersion`/`host`/`entries` — the shape the official
+`ai-catalog.schema.json` validates.
 
 The `type` media type is free-form per the spec — registries route consumers
 by it (cf. HF Discover's `application/ai-skill` vs `application/mcp-server+json`).
@@ -92,7 +98,7 @@ Identifiers follow the spec's Appendix C form
 a self-advert entry of type `application/ai-registry+json` so peers can
 discover this registry's search base URL. Search results carry a `score` in
 the spec's 0–100 relevance band (relevance only — ARD decouples trust into
-the trust manifest, §4.5).
+the trust manifest, §5).
 
 ## Prior art / positioning
 

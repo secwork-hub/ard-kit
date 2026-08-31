@@ -33,6 +33,17 @@ SAMPLES = {
         'if __name__ == "__main__":\n'
         "    raise SystemExit(main())\n"
     ),
+    # Directory literally named *.py: guards the slug collision that
+    # str.replace(".py", "") used to cause (pkg.py/x.py == pkg/x.py).
+    "pkg.py/helper_tool.py": (
+        '"""Helper tool inside a dotted directory."""\n'
+        "import sys\n\n\n"
+        "def main() -> int:\n"
+        '    print("helping", sys.argv[1:])\n'
+        "    return 0\n\n\n"
+        'if __name__ == "__main__":\n'
+        "    raise SystemExit(main())\n"
+    ),
 }
 
 
@@ -40,9 +51,10 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         scripts = root / "scripts"
-        scripts.mkdir()
         for name, body in SAMPLES.items():
-            (scripts / name).write_text(body, encoding="utf-8")
+            path = scripts / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
 
         # 1. catalogize
         out = root / "ai-catalog.json"
@@ -53,26 +65,41 @@ def main() -> int:
         )
         assert r.returncode == 0, f"catalogize failed: {r.stderr}"
         catalog = json.loads(out.read_text(encoding="utf-8"))
-        assert catalog["totalEntries"] == 2, catalog["totalEntries"]
+
+        # 2. schema conformance (official ai-catalog.schema.json rules)
+        assert set(catalog) == {"specVersion", "host", "entries"}, set(catalog)
+        assert len(catalog["entries"]) == 3, len(catalog["entries"])
+        ids = []
         for entry in catalog["entries"]:
             assert entry["identifier"].startswith("urn:air:localhost:script:"), entry
             assert entry["@context"] == "https://agenticresourcediscovery.org/context/v1"
+            # spec 3.4: exactly one of url/data
+            assert ("url" in entry) != ("data" in entry), entry["identifier"]
+            # metadata values must be scalars
+            for k, v in entry.get("metadata", {}).items():
+                assert isinstance(v, (str, int, float, bool)) or v is None, (k, v)
+            rq = entry.get("representativeQueries")
+            if rq is not None:
+                assert 2 <= len(rq) <= 5, rq
+            ids.append(entry["identifier"])
+        assert len(ids) == len(set(ids)), f"identifier collision: {ids}"
+        assert any("pkg.py:helper_tool" in i for i in ids), ids
 
-        # 2. search (library-level, no server needed for the check)
+        # 3. search (library-level, no server needed for the check)
         sys.path.insert(0, str(HERE))
         from registry import make_handler, search_catalog
 
-        hits = search_catalog(catalog, "enumerate subdomains", None, 5)
+        total, hits = search_catalog(catalog, "enumerate subdomains", None, 5)
         assert hits and hits[0]["displayName"] == "scan_subdomains", hits
-        assert 0 <= hits[0]["score"] <= 100 and isinstance(hits[0]["score"], int)
-        hits = search_catalog(
+        assert total >= 1 and 0 <= hits[0]["score"] <= 100, hits[0]
+        _, hits = search_catalog(
             catalog, "product prices",
             ["application/vnd.ard-kit.script+json"], 5,
         )
         assert hits and hits[0]["displayName"] == "fetch_prices", hits
-        assert search_catalog(catalog, "zzz nomatch", None, 5) == []
+        assert search_catalog(catalog, "zzz nomatch", None, 5) == (0, [])
 
-        # 3. HTTP layer: manifest self-advert, explore 501, search end-to-end
+        # 4. HTTP layer: manifest self-advert, explore 501, search end-to-end
         import threading
         import urllib.error
         import urllib.request
