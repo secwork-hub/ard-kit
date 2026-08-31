@@ -35,6 +35,18 @@ spec. The original registry server code was lost in a workspace cleanup;
 
 No dependencies beyond Python 3.10+ stdlib.
 
+## Install
+
+```bash
+pipx install ard-kit   # isolated venv, three commands on PATH
+pipx install .         # same, from a checkout
+```
+
+This installs `ard-catalogize`, `ard-registry` and `ard-mcp` — the same
+entry points as `python3 catalogize.py`, `python3 registry.py` and
+`python3 mcp_server.py`. Running straight from a clone stays supported and
+needs no install at all.
+
 ## Qoder plugin
 
 ard-kit also ships as a self-contained [Qoder](https://qoder.com) plugin —
@@ -130,6 +142,9 @@ is also served over stdio — no server to start, no port, no token:
   }
 }
 ```
+
+Installed through pipx, the same front is `"command": "ard-mcp"` with no
+path to keep in sync.
 
 Two tools, the same discover → inspect → run contract:
 
