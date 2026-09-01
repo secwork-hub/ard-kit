@@ -170,6 +170,64 @@ def main() -> int:
         assert fm["type"] == 'text/markdown; profile="urn:air:agent-skills"', fm
         assert fm["description"] == 'Flags anything "expiring soon"', fm
 
+        # 0c. unreadable manifests: each reader skips one workspace with a
+        # line on stderr and never aborts the scan. Called directly with a
+        # path that is a directory, because that raises IsADirectoryError on
+        # every filesystem and for every uid - chmod 000 does not. On the
+        # sandbox this was written in (euid 1000) os.access() reported the
+        # file unreadable while read_text() returned its contents, so a
+        # permission-based fixture would prove nothing here and something
+        # else on the operator's machine.
+        import contextlib
+        import io
+
+        from ard_kit.catalogize import _package_json_entries, catalog_project
+
+        guard_ws = root / "guardws"
+        (guard_ws / "pyproject.toml").mkdir(parents=True)
+        (guard_ws / "package.json").mkdir(parents=True)
+        for reader, guard_manifest in (
+            (catalog_project, guard_ws / "pyproject.toml"),
+            (_package_json_entries, guard_ws / "package.json"),
+        ):
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                got = reader(guard_manifest, guard_ws)
+            assert got == ([], {}), (reader.__name__, got)
+            said = buf.getvalue()
+            assert "skipping" in said and str(guard_manifest) in said, (
+                reader.__name__, said
+            )
+            assert "Is a directory" in said, (reader.__name__, said)
+
+        # The other half of the same line, end to end: a malformed
+        # package.json raises ValueError, and the run must still exit 0,
+        # still catalog the scripts it found, and still say on stderr why
+        # the declared commands are missing.
+        bad_ws = root / "badpkgws"
+        (bad_ws / "scripts").mkdir(parents=True)
+        (bad_ws / "scripts" / "tool.py").write_text(
+            '"""Guard probe: a script next to a broken manifest."""\n'
+            + "# pad past the 100-byte junk floor so the scanner indexes it\n" * 3,
+            encoding="utf-8",
+        )
+        (bad_ws / "package.json").write_text(
+            '{"name": "x", "bin":', encoding="utf-8"
+        )
+        bad_out = bad_ws / "ai-catalog.json"
+        rbad = subprocess.run(
+            [sys.executable, str(HERE / "ard_kit" / "catalogize.py"),
+             "--output", str(bad_out)],
+            cwd=bad_ws, capture_output=True, text=True,
+        )
+        assert rbad.returncode == 0, (rbad.returncode, rbad.stderr)
+        assert "skipping" in rbad.stderr, rbad.stderr
+        assert "Expecting value" in rbad.stderr, rbad.stderr
+        bad_catalog = json.loads(bad_out.read_text(encoding="utf-8"))
+        assert [e["identifier"] for e in bad_catalog["entries"]] == [
+            "urn:air:localhost:script:scripts:tool"
+        ], bad_catalog["entries"]
+
         # 1. catalogize
         out = root / "ai-catalog.json"
         r = subprocess.run(

@@ -423,7 +423,15 @@ def catalog_project(
     fails when run by path - and the description, name and version are
     already written down, so nothing has to be authored twice.
     """
-    tables = _toml_tables(manifest.read_text(encoding="utf-8", errors="replace"))
+    try:
+        text = manifest.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        # This lane had no guard at all. _toml_tables cannot raise - it is
+        # line-based and returns whatever it recognized - so the read is the
+        # only failure point here, and OSError is what it raises.
+        print(f"ard-catalogize: skipping {manifest}: {exc}", file=sys.stderr)
+        return [], {}
+    tables = _toml_tables(text)
     commands = tables.get("project.scripts", {})
     if not commands:
         return [], {}
@@ -494,17 +502,28 @@ def _package_json_entries(
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Catalog the console commands declared in a package.json bin field.
 
-    npm semantics, verified against the live npm CLI: bin as a string
-    commands the package itself - the command name comes from package
-    ``name`` with the ``@scope/`` prefix stripped; as an object, keys are
-    the command names verbatim. arguments stay empty: a JS CLI has no
+    npm semantics, verified against the live npm CLI on two majors (11.11.0
+    and 10.8.2 - the contract is version-stable): bin as a string commands
+    the package itself - the command name comes from package ``name`` with
+    the ``@scope/`` prefix stripped; as an object, each command is the name
+    npm links the key as into ``.bin/``, which is the key with its directory
+    part dropped, and a later key wins a basename collision. arguments stay
+    empty: a JS CLI has no
     argparse to mine, and pulling flags out of commander/yargs is the same
     scope creep as a subset JSON parser. Declared-but-missing bin files are
     declared, not validated - that is the publisher's problem.
     """
     try:
         data = json.loads(manifest.read_text(encoding="utf-8", errors="replace"))
-    except ValueError:
+    except (OSError, ValueError) as exc:
+        # Both halves of that line can raise and only one was caught:
+        # json.JSONDecodeError is a ValueError subclass, OSError is not. So
+        # an unreadable manifest - permissions, or a race with the is_file()
+        # gate in main() - left here as a traceback that killed the whole
+        # scan, including the scripts already collected, instead of skipping
+        # one workspace. Same tuple the .mcp.json lane has caught since it
+        # shipped.
+        print(f"ard-catalogize: skipping {manifest}: {exc}", file=sys.stderr)
         return [], {}
     if not isinstance(data, dict):
         return [], {}
@@ -677,7 +696,8 @@ def catalog_directory(
             data = json.loads(
                 filepath.read_text(encoding="utf-8", errors="replace")
             )
-        except (OSError, json.JSONDecodeError):
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"ard-catalogize: skipping {filepath}: {exc}", file=sys.stderr)
             continue
         # Top level may be a list/scalar: .get() would raise AttributeError,
         # which is not in the except tuple, and kill the whole scan.
@@ -732,7 +752,14 @@ def catalog_directory(
         if _skipped(filepath):
             continue
 
-        fm = _frontmatter(filepath.read_text(encoding="utf-8", errors="replace"))
+        try:
+            text = filepath.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            # _skipped() tested is_file() a moment ago, which is exactly the
+            # race an unreadable skill wins.
+            print(f"ard-catalogize: skipping {filepath}: {exc}", file=sys.stderr)
+            continue
+        fm = _frontmatter(text)
         skill_dir = filepath.parent
         name = fm.get("name") or skill_dir.name
         desc_full = fm.get("description", "")
