@@ -228,7 +228,7 @@ def main() -> int:
 
         # 3. search (library-level, no server needed for the check)
         sys.path.insert(0, str(HERE))
-        from registry import default_public_url, make_handler, search_catalog
+        from ard_kit.registry import default_public_url, make_handler, search_catalog
 
         total, hits = search_catalog(catalog, "enumerate subdomains", None, 5)
         assert hits and hits[0]["displayName"] == "scan_subdomains", hits
