@@ -4,3 +4,9 @@ ai-catalog.inspect.json
 build/
 dist/
 *.egg-info/
+
+# Qoder plugin-host phantoms: it re-lands its own copies of these at the
+# repo root; they are Hermes plugin manifests and must stay untracked
+# (the tracked version carrier is .qoder-plugin/plugin.json).
+/mcp.json
+/plugin.json
