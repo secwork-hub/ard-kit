@@ -43,6 +43,15 @@ from the module behind the entry point (flat and src layouts),
 `distribution` and `version` from `[project]`. A packaged repo with no
 `scripts/` directory is a normal case, not an error.
 
+The third reads `bin` from `package.json` the way npm resolves it itself:
+the string form is the package name without its scope (`@org/tool` installs
+as `.bin/tool`, so it is cataloged as `urn:air:<host>:cli:tool`), the object
+form takes the keys. JavaScript has no argparse to mine, so `arguments`
+stays empty — a declared command is cataloged, not validated, and a `bin`
+path that does not exist yet is the publisher's problem rather than the
+catalogizer's. A workspace shipping both manifests is read as Python:
+`pyproject.toml` wins and `package.json` is not read.
+
 What you do not do: write metadata files, decorate your code, register an
 account, or install anything beyond the Python 3.10+ stdlib. If a tool is
 already documented for humans, it is already documented for agents.
