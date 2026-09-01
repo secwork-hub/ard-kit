@@ -1,5 +1,6 @@
 __pycache__/
 ai-catalog.json
 ai-catalog.inspect.json
+build/
 dist/
-agentic_ard_kit.egg-info/
+*.egg-info/

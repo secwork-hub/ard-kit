@@ -1,3 +1,0 @@
-catalogize
-mcp_server
-registry
