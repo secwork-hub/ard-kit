@@ -545,6 +545,13 @@ def main() -> int:
         ), scripts_only
         named = agents("?filter=" + q("displayName=SCAN_SUBDOM"))
         assert named["totalResults"] == 1, named
+        # the skill MIME type carries inner quotes; a filter value is only
+        # unquoted as a matching outer pair, else this returns a plausible 0
+        skill_type = 'text/markdown; profile="urn:air:agent-skills"'
+        skills_only = agents("?filter=" + q("type=" + skill_type))
+        assert skills_only["totalResults"] == sum(
+            e.get("type") == skill_type for e in catalog["entries"]
+        ), skills_only
         # a filter that matches nothing is an empty 200, not a 404
         assert agents("?filter=" + q("displayName=nomatch")) == {
             "results": [], "totalResults": 0

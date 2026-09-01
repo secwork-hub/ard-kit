@@ -368,7 +368,12 @@ def parse_list_filter(expr: str) -> dict[str, list[str]]:
         if not sep:
             raise ValueError(f"filter clause is not field=value: {clause!r}")
         field = field.strip()
-        value = value.strip().strip('"').strip("'")
+        value = value.strip()
+        # Only a matching outer quote pair is a delimiter. Values may legally
+        # contain quotes (type=text/markdown; profile="urn:air:...") - tearing
+        # off lone quote chars turned that filter into a plausible empty page.
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
         if field in _LIST_FILTER_ABSENT:
             raise ValueError(
                 f"filter field carries no data in this registry: {field}"
