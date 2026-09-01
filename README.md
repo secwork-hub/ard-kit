@@ -28,7 +28,7 @@ spec. The original registry server code was lost in a workspace cleanup;
 | File | Role |
 |------|------|
 | `ard_kit/catalogize.py` | Scans directories for `.py`/`.sh` scripts (AST docstrings, argparse flags, shell header comments), `SKILL.md` agent skills (YAML frontmatter → `text/markdown; profile="urn:air:agent-skills"` entries) and `.mcp.json` MCP client configs (→ `application/mcp-server-card+json` per server; env values never cataloged), emits ARD entries into `ai-catalog.json` plus an `ai-catalog.inspect.json` invoke-schema sidecar. Stdlib only. |
-| `ard_kit/registry.py` | Minimal HTTP registry: serves the manifest and `POST /search` (token-overlap ranking, `pageToken` paging), `POST /explore` (facet counts over the matched set), optional `--upstreams` federation fan-out, `GET /inspect` over the sidecar, optional `--token` bearer auth. Stdlib only. |
+| `ard_kit/registry.py` | Minimal HTTP registry: serves the manifest and `POST /search` (token-overlap ranking, `pageToken` paging), `GET /agents` (deterministic listing), `POST /explore` (facet counts over the matched set), optional `--upstreams` federation fan-out, `GET /inspect` over the sidecar, optional `--token` bearer auth. Stdlib only. |
 | `ard_kit/mcp_server.py` | MCP stdio front over the same catalog: `ard_search` (ranked summaries) and `ard_inspect` (invoke command + CLI arguments) as MCP tools, so an editor mounts a command instead of being handed a URL. Stdlib only. |
 | `selfcheck.py` | End-to-end pipeline check: catalogize a temp dir, run search, assert ranking. |
 | `systemd/ard-registry.service` | Unit template for running the registry as a user service. |
@@ -104,6 +104,23 @@ instead of quietly paging a different result set. Paging is local: send
 `"federation": "none"` alongside a `pageToken`, because merged peer ordering
 is not stable between requests. A `pageSize` outside 1–100 and an unknown
 `federation` mode are 400s as well, not silent clamps.
+
+`GET /agents` is the deterministic half of the same catalog (spec 5.3.4):
+no relevance, no federation, stable order. It takes `filter`, `orderBy`,
+`pageSize` (1–100, default 20) and the same `pageToken` cursor. The filter
+grammar is the Appendix A subset this catalog can honour — `field=value`
+clauses joined by `AND`, comma-separated values inside one field meaning
+OR — over `displayName` (case-insensitive) and `type`. `publisherId`,
+`createdAfter` and `updatedAfter` are in the spec, but a catalogized script
+carries no publisher and no timestamps, so they are refused with 400
+instead of matching everything:
+
+```bash
+curl -sG http://127.0.0.1:8390/agents \
+  --data-urlencode 'filter=type=application/vnd.ard-kit.skill+json' \
+  --data-urlencode 'orderBy=displayName DESC' \
+  --data-urlencode 'pageSize=5'
+```
 
 `POST /explore` answers the other question — what the catalog *contains*.
 It returns facet counts over the whole matched set instead of ranked

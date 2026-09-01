@@ -483,7 +483,91 @@ def main() -> int:
         ):
             assert search_code(bad) == 400, bad
 
-        # 4b. /inspect endpoint: known identifier -> invoke schema, unknown -> 404
+        # 4b. GET /agents (spec 5.3.4): deterministic listing, cursor-paged
+        def q(expr: str) -> str:
+            # Tiny query escape so this file keeps its import surface: a "+"
+            # inside a media type would otherwise arrive as a space.
+            return (
+                expr.replace("%", "%25").replace("+", "%2B")
+                .replace(" ", "%20").replace("&", "%26")
+            )
+
+        def agents(query: str = "") -> dict:
+            return json.loads(
+                urllib.request.urlopen(base + "/agents" + query).read()
+            )
+
+        def agents_code(query: str) -> int:
+            try:
+                agents(query)
+                return 200
+            except urllib.error.HTTPError as e:
+                return e.code
+
+        ids_sorted = sorted(e["identifier"] for e in catalog["entries"])
+        listed_all = agents()
+        assert listed_all["totalResults"] == len(ids_sorted), listed_all
+        assert [r["identifier"] for r in listed_all["results"]] == ids_sorted
+        # browsing carries no relevance, and indexing fields stay out of it
+        assert all("score" not in r for r in listed_all["results"]), listed_all
+        assert all(
+            "representativeQueries" not in r for r in listed_all["results"]
+        ), listed_all
+        # pageSize below the match count on purpose: a page that swallows
+        # everything crosses no boundary and proves nothing about the cursor
+        assert len(ids_sorted) >= 4, len(ids_sorted)
+        listed, lpages, query = [], 0, "?pageSize=2"
+        while True:
+            lpages += 1
+            assert lpages < 20, "agents cursor walk did not terminate"
+            body = agents(query)
+            listed.extend(r["identifier"] for r in body["results"])
+            cursor = body.get("pageToken")
+            if cursor is None:
+                break
+            query = "?pageSize=2&pageToken=" + q(cursor)
+        assert lpages >= 2, lpages
+        assert listed == ids_sorted, listed
+        # DESC flips the order; a cursor belongs to the listing that made it
+        desc = agents("?pageSize=2&orderBy=" + q("displayName DESC"))
+        assert [r["displayName"] for r in desc["results"]] == sorted(
+            (e["displayName"] for e in catalog["entries"]), reverse=True
+        )[:2], desc
+        first_listing = agents("?pageSize=2")
+        assert agents_code(
+            "?pageSize=2&orderBy=displayName&pageToken="
+            + q(first_listing["pageToken"])
+        ) == 400
+        # filters: OR inside a field, AND across fields, case-insensitive name
+        scripts_only = agents("?filter=" + q("type=" + script_type))
+        assert scripts_only["totalResults"] == sum(
+            e.get("type") == script_type for e in catalog["entries"]
+        ), scripts_only
+        named = agents("?filter=" + q("displayName=SCAN_SUBDOM"))
+        assert named["totalResults"] == 1, named
+        # a filter that matches nothing is an empty 200, not a 404
+        assert agents("?filter=" + q("displayName=nomatch")) == {
+            "results": [], "totalResults": 0
+        }
+        # malformed or unhonourable input is a 400, never a silent match-all
+        for bad_query in (
+            "?filter=" + q("publisherId=acme"),
+            "?filter=" + q("createdAfter=2026-01-01"),
+            "?filter=" + q("updatedAfter=2026-01-01"),
+            "?filter=" + q("nope=1"),
+            "?filter=" + q("displayName"),
+            "?filter=" + q("displayName="),
+            "?filter=" + q("type=" + script_type + " AND"),
+            "?orderBy=score",
+            "?orderBy=" + q("identifier SIDEWAYS"),
+            "?pageSize=0",
+            "?pageSize=101",
+            "?pageSize=abc",
+            "?pageToken=junk",
+        ):
+            assert agents_code(bad_query) == 400, bad_query
+
+        # 4c. /inspect endpoint: known identifier -> invoke schema, unknown -> 404
         insp = json.loads(
             urllib.request.urlopen(base + "/inspect?identifier=" + scan_id).read()
         )
@@ -509,7 +593,7 @@ def main() -> int:
         except urllib.error.HTTPError as e:
             assert e.code == 400, e.code
 
-        # 4c. inspect without a sidecar -> 501 (extension absent, not broken)
+        # 4d. inspect without a sidecar -> 501 (extension absent, not broken)
         lonely = root / "lonely-catalog.json"
         lonely.write_text(out.read_text(encoding="utf-8"), encoding="utf-8")
         server3 = ThreadingHTTPServer(
@@ -545,6 +629,7 @@ def main() -> int:
         for path, data in (
             ("/search", b'{"query": {"text": "subdomains"}}'),
             ("/inspect?identifier=" + scan_id, None),
+            ("/agents", None),
         ):
             try:
                 req = urllib.request.Request(
@@ -592,6 +677,37 @@ def main() -> int:
         assert set(found["results"][0]) == {
             "identifier", "displayName", "description", "type", "score"
         }, found["results"][0]
+
+        # the MCP front pages exactly like /search: a model that is handed a
+        # totalResults must be able to reach every row it was told about
+        def mcp_search(args: dict) -> dict:
+            return json.loads(
+                call_tool("ard_search", args, out)["content"][0]["text"]
+            )
+
+        mcp_walked, mcp_pages = [], 0
+        args = {"text": walk_query, "pageSize": 2}
+        while True:
+            mcp_pages += 1
+            assert mcp_pages < 20, "mcp cursor walk did not terminate"
+            body = mcp_search(args)
+            assert body["totalResults"] == walk_total, body["totalResults"]
+            mcp_walked.extend(r["identifier"] for r in body["results"])
+            cursor = body.get("pageToken")
+            if cursor is None:
+                break
+            args = {"text": walk_query, "pageSize": 2, "pageToken": cursor}
+        assert mcp_pages >= 2, mcp_pages
+        assert mcp_walked == paged, (mcp_walked, paged)
+        # same refusals as HTTP, but as tool errors the model can read
+        for bad_args in (
+            {"text": walk_query, "pageSize": 0},
+            {"text": walk_query, "pageSize": 101},
+            {"text": walk_query, "pageSize": "abc"},
+            {"text": walk_query, "pageToken": "junk"},
+            {"text": walk_query, "pageToken": foreign},
+        ):
+            assert call_tool("ard_search", bad_args, out)["isError"], bad_args
         got = call_tool("ard_inspect", {"identifier": scan_id}, out)
         assert got["isError"] is False, got
         assert json.loads(got["content"][0]["text"])[
@@ -602,7 +718,8 @@ def main() -> int:
 
     print(
         "selfcheck OK: catalogize -> urn:air entries (py/sh/skill/mcp) + inspect sidecar, "
-        "ranking, manifest advert, explore facets, /inspect, bearer auth, MCP front"
+        "ranking, manifest advert, explore facets, /search + /agents paging, "
+        "/inspect, bearer auth, MCP front"
     )
     return 0
 

@@ -10,6 +10,9 @@ the ARD spec defines:
   - dynamic search:   POST /search   {"query": {"text": ..., "filter": {...}}}
                       -> one ranked page plus a pageToken cursor while more
                       local rows remain (spec 5.3.2, pageSize 1..100)
+  - deterministic list: GET /agents?filter=&orderBy=&pageSize=&pageToken=
+                      -> spec 5.3.4 browsing: stable order, no relevance,
+                      never federated
   - explore:          POST /explore  {"resultType": {"facets": [{"field": ...}]}}
                       -> facet counts over the matched set (spec 5.3.3),
                       scoped to this registry; explore never federates
@@ -343,6 +346,131 @@ def load_catalog(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+# Spec 5.3.4 List, Appendix A: "field=value" clauses joined by AND, with OR
+# inside one field via commas. The spec only sketches the grammar, so what
+# this parser does not recognise is a 400 rather than a silent match-all.
+_LIST_FILTER_FIELDS = ("displayName", "type")
+# Appendix A names these as well, but a catalogized script has no publisher
+# and no timestamps: "filtering" on them would just return everything.
+_LIST_FILTER_ABSENT = ("publisherId", "createdAfter", "updatedAfter")
+_LIST_ORDER_FIELDS = ("identifier", "displayName")
+
+
+def parse_list_filter(expr: str) -> dict[str, list[str]]:
+    """Parse a List filter expression, or raise ValueError with the reason."""
+    # A dangling AND folds into the previous value and matches nothing; an
+    # empty 200 for a malformed filter is the worst answer available.
+    if re.match(r"(?i)^AND\b", expr) or re.search(r"(?i)\bAND$", expr):
+        raise ValueError(f"dangling AND in filter: {expr!r}")
+    parsed: dict[str, list[str]] = {}
+    for clause in re.split(r"\s+AND\s+", expr.strip(), flags=re.IGNORECASE):
+        field, sep, value = clause.partition("=")
+        if not sep:
+            raise ValueError(f"filter clause is not field=value: {clause!r}")
+        field = field.strip()
+        value = value.strip().strip('"').strip("'")
+        if field in _LIST_FILTER_ABSENT:
+            raise ValueError(
+                f"filter field carries no data in this registry: {field}"
+            )
+        if field not in _LIST_FILTER_FIELDS:
+            raise ValueError(f"unknown filter field: {field}")
+        values = [v.strip() for v in value.split(",") if v.strip()]
+        if not values:
+            raise ValueError(f"empty value for filter field: {field}")
+        parsed[field] = values
+    return parsed
+
+
+def parse_order_by(order_by: str) -> tuple[str, bool]:
+    """Return (field, reverse) for an orderBy clause, or raise ValueError."""
+    parts = order_by.split()
+    if len(parts) > 2:
+        raise ValueError(f"malformed orderBy: {order_by!r}")
+    field = parts[0]
+    if field not in _LIST_ORDER_FIELDS:
+        raise ValueError(f"unknown orderBy field: {field}")
+    direction = parts[1].upper() if len(parts) == 2 else "ASC"
+    if direction not in ("ASC", "DESC"):
+        raise ValueError(f"orderBy direction must be ASC or DESC: {parts[1]!r}")
+    return field, direction == "DESC"
+
+
+def list_agents(
+    catalog: dict[str, Any],
+    filters: dict[str, list[str]],
+    order_by: str,
+    page_size: int,
+    offset: int = 0,
+) -> tuple[int, list[dict[str, Any]]]:
+    """Deterministic listing: filtered, ordered by a field, offset window."""
+    field, reverse = parse_order_by(order_by)
+    rows = []
+    for entry in catalog.get("entries", []):
+        types = filters.get("type")
+        if types and entry.get("type") not in types:
+            continue
+        names = filters.get("displayName")
+        if names:
+            # Appendix A calls this a case-insensitive name filter.
+            name = str(entry.get("displayName", "")).lower()
+            if not any(n.lower() in name for n in names):
+                continue
+        rows.append(entry)
+    # Ordered by a field rather than catalog order: a re-catalogized file
+    # keeps the same page boundaries as long as the entries themselves do.
+    rows.sort(key=lambda e: str(e.get(field, "")), reverse=reverse)
+    window = rows[offset : offset + max(1, min(page_size, 100))]
+    page = [
+        # representativeQueries index an entry, they do not present it.
+        {k: v for k, v in entry.items() if k != "representativeQueries"}
+        for entry in window
+    ]
+    return len(rows), page
+
+
+def list_response(
+    catalog_path: Path, params: dict[str, list[str]]
+) -> tuple[int, dict[str, Any]]:
+    """Answer GET /agents: (status, payload). Never federates (spec 5.3.4)."""
+    page_size = _as_int(params.get("pageSize", ["20"])[0], 0)
+    if not 1 <= page_size <= 100:
+        return 400, {"error": "pageSize must be an integer in 1..100"}
+    filter_expr = params.get("filter", [""])[0].strip()
+    order_by = params.get("orderBy", ["identifier"])[0].strip() or "identifier"
+    try:
+        filters = parse_list_filter(filter_expr) if filter_expr else {}
+        parse_order_by(order_by)
+    except ValueError as exc:
+        return 400, {"error": str(exc)}
+    # The cursor belongs to this listing: filter and orderBy decide the row
+    # order, so replaying it elsewhere would skip or repeat entries.
+    fingerprint = query_fingerprint(
+        "agents\x00" + filter_expr + "\x00" + order_by, None
+    )
+    offset = 0
+    token = params.get("pageToken", [None])[0]
+    if token is not None:
+        decoded = _page_token_decode(token, fingerprint)
+        if decoded is None:
+            return 400, {
+                "error": "pageToken is invalid or was minted for "
+                "another listing"
+            }
+        offset = decoded
+    try:
+        catalog = load_catalog(catalog_path)
+    except (OSError, json.JSONDecodeError) as exc:
+        return 500, {"error": f"catalog unreadable: {exc}"}
+    total, page = list_agents(catalog, filters, order_by, page_size, offset)
+    payload: dict[str, Any] = {"results": page, "totalResults": total}
+    if offset + len(page) < total:
+        payload["pageToken"] = _page_token_encode(
+            offset + len(page), fingerprint
+        )
+    return 200, payload
+
+
 def make_handler(
     catalog_path: Path,
     domain: str,
@@ -412,6 +540,12 @@ def make_handler(
                     self._send(404, {"error": f"unknown identifier: {ident}"})
                     return
                 self._send(200, {"identifier": ident, **schema})
+            elif self.path == "/agents" or self.path.startswith("/agents?"):
+                parsed = urllib.parse.urlparse(self.path)
+                code, payload = list_response(
+                    catalog_path, urllib.parse.parse_qs(parsed.query)
+                )
+                self._send(code, payload)
             elif self.path in ("/", "/health"):
                 self._send(200, {"status": "ok", "catalog": str(catalog_path)})
             else:

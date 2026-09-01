@@ -32,7 +32,13 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from ard_kit import __version__
-from ard_kit.registry import load_catalog, search_catalog
+from ard_kit.registry import (
+    _page_token_decode,
+    _page_token_encode,
+    load_catalog,
+    query_fingerprint,
+    search_catalog,
+)
 
 PROTOCOL_VERSION = "2025-06-18"
 
@@ -43,7 +49,9 @@ TOOLS: list[dict[str, Any]] = [
         "description": (
             "Search the local ARD catalog by intent and return ranked "
             "capabilities (scripts, agent skills, MCP servers). Returns "
-            "summaries only; call ard_inspect before running one."
+            "summaries only; call ard_inspect before running one. When the "
+            "result carries a pageToken, pass it back with the same text to "
+            "read the next page."
         ),
         "inputSchema": {
             "type": "object",
@@ -59,7 +67,14 @@ TOOLS: list[dict[str, Any]] = [
                 },
                 "pageSize": {
                     "type": "integer",
-                    "description": "Maximum results (default 5, capped at 100).",
+                    "description": "Results per page (default 5, from 1 to 100).",
+                },
+                "pageToken": {
+                    "type": "string",
+                    "description": (
+                        "Cursor from a previous ard_search result; only "
+                        "valid with the same text and type."
+                    ),
                 },
             },
             "required": ["text"],
@@ -110,15 +125,42 @@ def call_tool(
             type_filter = [type_filter]
         elif not isinstance(type_filter, list):
             type_filter = None
+        raw_page_size = arguments.get("pageSize")
         try:
-            page_size = int(arguments.get("pageSize") or 5)
+            page_size = 5 if raw_page_size is None else int(raw_page_size)
         except (TypeError, ValueError):
-            page_size = 5
+            page_size = 0
+        if not 1 <= page_size <= 100:
+            # A model that asked for 200 rows should be told so, not handed
+            # five and left to conclude the catalog is that small.
+            return _result(
+                {"error": "pageSize must be an integer in 1..100"}, True
+            )
+        fingerprint = query_fingerprint(text, type_filter)
+        offset = 0
+        token = arguments.get("pageToken")
+        if token is not None:
+            decoded = (
+                _page_token_decode(token, fingerprint)
+                if isinstance(token, str)
+                else None
+            )
+            if decoded is None:
+                return _result(
+                    {
+                        "error": "pageToken is invalid or was minted for "
+                        "another query"
+                    },
+                    True,
+                )
+            offset = decoded
         try:
             catalog = load_catalog(catalog_path)
         except (OSError, json.JSONDecodeError) as exc:
             return _result({"error": f"catalog unreadable: {exc}"}, True)
-        total, hits = search_catalog(catalog, text, type_filter, page_size)
+        total, hits = search_catalog(
+            catalog, text, type_filter, page_size, offset
+        )
         # Summaries only: a whole entry costs the model context for fields it
         # cannot act on. The invoke schema comes from ard_inspect, once.
         results = [
@@ -131,7 +173,14 @@ def call_tool(
             }
             for hit in hits
         ]
-        return _result({"totalResults": total, "results": results})
+        payload: dict[str, Any] = {"totalResults": total, "results": results}
+        if offset + len(results) < total:
+            # Without a cursor, totalResults named rows the model could see
+            # and never reach - the same lie the HTTP surface used to tell.
+            payload["pageToken"] = _page_token_encode(
+                offset + len(results), fingerprint
+            )
+        return _result(payload)
 
     if name == "ard_inspect":
         identifier = str(arguments.get("identifier", "")).strip()
