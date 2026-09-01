@@ -917,10 +917,55 @@ def main() -> int:
         ), alone
         fed.shutdown()
 
+        # 8. package.json contract, pre-registered (xfail until implemented).
+        # The fragile branch of the next increment: "bin": "./cli.js" (string
+        # form) must take the command name from package `name` — the shape
+        # easy to miss and ship as a nameless entry. The catalogizer does not
+        # read package.json yet, so the probe below is expected red, and red
+        # specifically on the identifier: a non-zero run or a malformed
+        # catalog is a real failure even now. When the increment lands the
+        # section goes green, the final assert fires, and the increment MR
+        # must replace this xfail with positive asserts. Out of scope by
+        # contract: scripts (npm tasks, not console commands) and
+        # workspaces/monorepos; parsing is stdlib json.loads — a TOML/YAML
+        # -style subset parser for JSON is scope creep, not a port.
+        pkgws = root / "pkgws"
+        (pkgws / "scripts").mkdir(parents=True)
+        (pkgws / "package.json").write_text(
+            '{"name": "my-tool", "version": "1.0.0", "bin": "./cli.js"}\n',
+            encoding="utf-8",
+        )
+        pkg_out = root / "pkg-catalog.json"
+        r = subprocess.run(
+            [sys.executable, str(HERE / "ard_kit" / "catalogize.py"),
+             "--output", str(pkg_out)],
+            cwd=pkgws, capture_output=True, text=True,
+        )
+        assert r.returncode == 0, f"catalogize failed: {r.stderr}"
+        pkg_catalog = json.loads(pkg_out.read_text(encoding="utf-8"))
+        assert set(pkg_catalog) == {"specVersion", "host", "entries"}, pkg_catalog
+        pkg_hit = next(
+            (e for e in pkg_catalog["entries"] if "my-tool" in e["identifier"]),
+            None,
+        )
+        try:
+            assert pkg_hit is not None, (
+                "string-bin unimplemented: no identifier carries the command "
+                "name from package `name`"
+            )
+        except AssertionError:
+            pass  # expected red until the package.json increment lands
+        else:
+            raise AssertionError(
+                "package.json string-bin resolves now — the increment MR must "
+                "replace this section's xfail with positive asserts"
+            )
+
     print(
         "selfcheck OK: catalogize -> urn:air entries (py/sh/skill/mcp) + inspect sidecar, "
         "ranking, manifest advert, explore facets, /search + /agents paging, "
-        "/inspect, bearer auth, MCP front, federation, declared entry points"
+        "/inspect, bearer auth, MCP front, federation, declared entry points, "
+        "package.json string-bin contract (xfail, pre-registered)"
     )
     return 0
 
