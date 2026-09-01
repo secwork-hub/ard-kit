@@ -1,11 +1,17 @@
 # ard-kit
 
-Self-hosted [Agentic Resource Discovery (ARD)](https://agenticresourcediscovery.org/)
-for local and private resources: catalog your own scripts/tools into an
-`ai-catalog.json`, then serve it through the surfaces the spec defines —
-a static manifest at `/.well-known/ard.json`, a dynamic `POST /search`
-endpoint and `POST /explore` facet aggregation. `python3 selfcheck.py` asserts the pipeline
-end-to-end, and `.gitlab-ci.yml` runs it plus the official conformance CLI
+Turn what you already have into a discoverable catalog. Point it at a folder
+of scripts or at a packaged repo and it writes a valid `ai-catalog.json`:
+docstrings, argparse flags, `SKILL.md` frontmatter, `.mcp.json` servers and
+declared console commands become
+[Agentic Resource Discovery (ARD)](https://agenticresourcediscovery.org/)
+entries. Nothing to annotate, no account to create, no dependencies to add.
+
+Serving is included, but it is not the point: the same catalog goes out as a
+static manifest at `/.well-known/ard.json`, a dynamic `POST /search`,
+`GET /agents` and `POST /explore` facet aggregation, or over stdio as an MCP
+front. `python3 selfcheck.py` asserts the pipeline end-to-end, and
+`.gitlab-ci.yml` runs it plus the official conformance CLI
 (`ards-project/ard-spec`) on every push where runner quota allows.
 
 ARD is the discovery layer that sits in front of MCP (tools), Skills
