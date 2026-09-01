@@ -38,7 +38,7 @@ No dependencies beyond Python 3.10+ stdlib.
 ## Install
 
 ```bash
-pipx install ard-kit   # isolated venv, three commands on PATH
+pipx install agentic-ard-kit  # isolated venv, three commands on PATH
 pipx install .         # same, from a checkout
 ```
 
