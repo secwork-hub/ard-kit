@@ -94,9 +94,8 @@ def search_catalog(
             continue
         results.append((s, entry))
     results.sort(key=lambda pair: pair[0], reverse=True)
-    # ponytail: raw weight sum can exceed 1.0 when a query hits several
-    # fields; the spec only fixes the 0-100 band, so we clamp instead of
-    # calibrating. Add per-field normalization if scores feel saturated.
+    # score_entry returns a 0-1 value normalized by total field weight, so
+    # the clamp is a guard against catalog-supplied scores, not calibration.
     page = [
         # computed score last: a catalog-supplied "score" must not win.
         {**entry, "score": min(100, round(100 * s))}
