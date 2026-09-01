@@ -8,6 +8,8 @@ the ARD spec defines:
                       (also served at the predecessor paths
                       /.well-known/ai-catalog.json and /ai-catalog.json)
   - dynamic search:   POST /search   {"query": {"text": ..., "filter": {...}}}
+                      -> one ranked page plus a pageToken cursor while more
+                      local rows remain (spec 5.3.2, pageSize 1..100)
   - explore:          POST /explore  {"resultType": {"facets": [{"field": ...}]}}
                       -> facet counts over the matched set (spec 5.3.3),
                       scoped to this registry; explore never federates
@@ -41,6 +43,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import hmac
 import json
 import os
@@ -85,8 +89,14 @@ def search_catalog(
     text: str,
     type_filter: list[str] | None,
     page_size: int,
+    offset: int = 0,
 ) -> tuple[int, list[dict[str, Any]]]:
-    """Return (total matches, first page of results)."""
+    """Return (total matches, one page of results starting at offset).
+
+    The sort is stable over catalog order, so pages partition the match set
+    exactly once for a fixed catalog file. A catalogize run between two
+    pages can shift rows: the cursor is an offset, not a snapshot.
+    """
     qtokens = _tokens(text)
     results = []
     for entry in catalog.get("entries", []):
@@ -99,10 +109,11 @@ def search_catalog(
     results.sort(key=lambda pair: pair[0], reverse=True)
     # score_entry returns a 0-1 value normalized by total field weight, so
     # the clamp is a guard against catalog-supplied scores, not calibration.
+    window = results[offset : offset + max(1, min(page_size, 100))]
     page = [
         # computed score last: a catalog-supplied "score" must not win.
         {**entry, "score": min(100, round(100 * s))}
-        for s, entry in results[: max(1, min(page_size, 100))]
+        for s, entry in window
     ]
     return len(results), page
 
@@ -113,6 +124,53 @@ def _as_int(value: Any, default: int) -> int:
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+# Bumping this invalidates cursors already in flight instead of silently
+# reading an old payload shape as an offset.
+_PAGE_TOKEN_VERSION = 1
+
+
+def query_fingerprint(text: str, type_filter: list[str] | None) -> str:
+    """Short digest of the query a cursor belongs to. Not a secret."""
+    payload = json.dumps(
+        [text, sorted(type_filter or [])], separators=(",", ":")
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()[:16]
+
+
+def _page_token_encode(offset: int, fingerprint: str) -> str:
+    """Opaque cursor: an offset plus the query it was minted for."""
+    raw = json.dumps(
+        {"v": _PAGE_TOKEN_VERSION, "o": offset, "q": fingerprint},
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    # Unpadded urlsafe base64: survives a query string or a JSON body.
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _page_token_decode(token: str, fingerprint: str) -> int | None:
+    """Offset for this query, or None if the token is not usable here.
+
+    A cursor replayed against a different text/filter would page through a
+    different result set, so a fingerprint mismatch is refused rather than
+    reinterpreted. Same for junk, a foreign version, or a negative offset.
+    """
+    padded = token + "=" * (-len(token) % 4)
+    try:
+        data = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(data, dict) or data.get("v") != _PAGE_TOKEN_VERSION:
+        return None
+    if data.get("q") != fingerprint:
+        return None
+    offset = data.get("o")
+    # bool is an int in Python; True as an offset is a bug, not page 1.
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        return None
+    return offset
 
 
 def _term_values(entry: dict[str, Any], path: str) -> list[str]:
@@ -397,10 +455,14 @@ def make_handler(
             if not text:
                 self._send(400, {"error": "query.text is required"})
                 return
-            try:
-                page_size = int(req.get("pageSize") or 10)
-            except (TypeError, ValueError):
-                self._send(400, {"error": "pageSize must be an integer"})
+            raw_page_size = req.get("pageSize")
+            page_size = 10 if raw_page_size is None else _as_int(raw_page_size, 0)
+            if not 1 <= page_size <= 100:
+                # Spec 5.3.2 bounds this at 1..100. Clamping silently let
+                # pageSize:-5 answer with one row as if that was the ask.
+                self._send(
+                    400, {"error": "pageSize must be an integer in 1..100"}
+                )
                 return
             filt = query.get("filter") or {}
             type_filter = filt.get("type") if isinstance(filt, dict) else None
@@ -410,13 +472,54 @@ def make_handler(
                 type_filter = [type_filter]
             elif not isinstance(type_filter, list):
                 type_filter = None
+            mode = req.get("federation", "auto")
+            if mode not in ("auto", "referrals", "none"):
+                # A typo used to fall through to the auto branch and fan out
+                # to every upstream; an unknown mode is a client bug.
+                self._send(
+                    400,
+                    {"error": "federation must be auto, referrals or none"},
+                )
+                return
+            fingerprint = query_fingerprint(text, type_filter)
+            offset = 0
+            token = req.get("pageToken")
+            if token is not None:
+                decoded = (
+                    _page_token_decode(token, fingerprint)
+                    if isinstance(token, str)
+                    else None
+                )
+                if decoded is None:
+                    self._send(
+                        400,
+                        {
+                            "error": "pageToken is invalid or was minted "
+                            "for another query"
+                        },
+                    )
+                    return
+                if upstreams and mode != "none":
+                    # Peer ordering is not stable between requests, so a
+                    # merged page 2 could repeat or drop rows.
+                    self._send(
+                        400,
+                        {
+                            "error": "pageToken requires federation:none; "
+                            "merged peer results are not pageable"
+                        },
+                    )
+                    return
+                offset = decoded
             try:
                 catalog = load_catalog(catalog_path)
             except (OSError, json.JSONDecodeError) as exc:
                 self._send(500, {"error": f"catalog unreadable: {exc}"})
                 return
-            mode = str(req.get("federation", "auto"))
-            total, results = search_catalog(catalog, text, type_filter, page_size)
+            total, results = search_catalog(
+                catalog, text, type_filter, page_size, offset
+            )
+            local_count = len(results)
             # Spec 5.3.2: a result names the registry it came from. Local hits
             # are ours; peer hits get their source in federated_search().
             for result in results:
@@ -441,11 +544,22 @@ def make_handler(
             results.sort(key=lambda r: r.get("score", 0), reverse=True)
             response: dict[str, Any] = {
                 "query": {"text": text},
-                "results": results[: max(1, min(page_size, 100))],
+                "results": results[:page_size],
                 "totalResults": total + len(remote),
             }
+            if type_filter is not None:
+                # Echo the filter the page was computed under: a client that
+                # only gets its text back cannot tell the filter was dropped.
+                response["query"]["filter"] = {"type": type_filter}
             if referrals:
                 response["referrals"] = referrals
+            if not remote and offset + local_count < total:
+                # Spec 5.3.2 names the response cursor pageToken as well.
+                # Only local pages are pageable, hence no cursor once peer
+                # results merged into this page.
+                response["pageToken"] = _page_token_encode(
+                    offset + local_count, fingerprint
+                )
             self._send(200, response)
 
         def log_message(self, fmt: str, *args: Any) -> None:

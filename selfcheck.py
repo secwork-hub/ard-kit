@@ -251,7 +251,14 @@ def main() -> int:
 
         # 3. search (library-level, no server needed for the check)
         sys.path.insert(0, str(HERE))
-        from ard_kit.registry import default_public_url, make_handler, search_catalog
+        from ard_kit.registry import (
+            _page_token_decode,
+            _page_token_encode,
+            default_public_url,
+            make_handler,
+            query_fingerprint,
+            search_catalog,
+        )
 
         total, hits = search_catalog(catalog, "enumerate subdomains", None, 5)
         assert hits and hits[0]["displayName"] == "scan_subdomains", hits
@@ -290,6 +297,32 @@ def main() -> int:
         )
         assert hits and hits[0]["displayName"] == "fetch_prices", hits
         assert search_catalog(catalog, "zzz nomatch", None, 5) == (0, [])
+
+        # spec 5.3.2 paging: offsets partition the match set exactly once
+        walk_query = "deploy hermes gateway rotate certificates subdomains"
+        walk_total, _ = search_catalog(catalog, walk_query, None, 1)
+        # a fixture that stopped spreading across pages would make the walk
+        # below vacuous, so fail here instead
+        assert walk_total >= 3, walk_total
+        paged = []
+        for off in range(0, walk_total, 2):
+            _, chunk = search_catalog(catalog, walk_query, None, 2, off)
+            paged.extend(e["identifier"] for e in chunk)
+        assert len(paged) == walk_total, (len(paged), walk_total)
+        assert len(set(paged)) == walk_total, paged
+        # the same offset twice returns the same rows: ties in the score must
+        # not reshuffle between requests or paging leaks and drops entries
+        _, twice = search_catalog(catalog, walk_query, None, 2, 2)
+        assert [e["identifier"] for e in twice] == paged[2:4], twice
+        # past the end: empty page, total unchanged
+        assert search_catalog(catalog, walk_query, None, 2, 999)[1] == []
+        # the cursor is this encoding, and it refuses a foreign query
+        fp = query_fingerprint(walk_query, None)
+        assert _page_token_decode(_page_token_encode(2, fp), fp) == 2
+        assert _page_token_decode(
+            _page_token_encode(2, fp), query_fingerprint("other", None)
+        ) is None
+        assert _page_token_decode("junk!!", fp) is None
         # type-filtered skill search + shell docstring search + mcp search
         _, hits = search_catalog(
             catalog, "deploy hermes gateway",
@@ -395,6 +428,60 @@ def main() -> int:
         )
         found = json.loads(urllib.request.urlopen(req).read())
         assert found["results"][0]["displayName"] == "scan_subdomains", found
+
+        # 4a. pagination and fail-loud validation over HTTP
+        def search(payload: dict) -> dict:
+            req = urllib.request.Request(
+                base + "/search", data=json.dumps(payload).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            return json.loads(urllib.request.urlopen(req).read())
+
+        def search_code(payload: dict) -> int:
+            try:
+                search(payload)
+                return 200
+            except urllib.error.HTTPError as e:
+                return e.code
+
+        # the cursor walks every matching row exactly once, then stops
+        page = search({"query": {"text": walk_query}, "pageSize": 2})
+        assert page["totalResults"] == walk_total, page["totalResults"]
+        assert _page_token_decode(page["pageToken"], fp) == 2, page["pageToken"]
+        walked = []
+        for _ in range(walk_total + 2):
+            walked.extend(r["identifier"] for r in page["results"])
+            cursor = page.get("pageToken")
+            if cursor is None:
+                break
+            page = search({
+                "query": {"text": walk_query}, "pageSize": 2,
+                "pageToken": cursor,
+            })
+        else:
+            raise AssertionError("cursor walk did not terminate")
+        assert walked == paged, (walked, paged)
+        assert "pageToken" not in page, page
+        # the filter a page was computed under comes back on the response
+        script_type = "application/vnd.ard-kit.script+json"
+        echoed = search({
+            "query": {"text": "subdomains", "filter": {"type": [script_type]}},
+        })
+        assert echoed["query"]["filter"] == {"type": [script_type]}, echoed
+        # bad input is refused, never clamped or reinterpreted: a silently
+        # widened pageSize or an ignored cursor is invisible to the client
+        foreign = _page_token_encode(2, query_fingerprint("unrelated", None))
+        for bad in (
+            {"query": {"text": "subdomains"}, "pageSize": -5},
+            {"query": {"text": "subdomains"}, "pageSize": 0},
+            {"query": {"text": "subdomains"}, "pageSize": 101},
+            {"query": {"text": "subdomains"}, "pageSize": "abc"},
+            {"query": {"text": "subdomains"}, "federation": "nono"},
+            {"query": {"text": "subdomains"}, "pageToken": "junk!!"},
+            {"query": {"text": "subdomains"}, "pageToken": 5},
+            {"query": {"text": "subdomains"}, "pageToken": foreign},
+        ):
+            assert search_code(bad) == 400, bad
 
         # 4b. /inspect endpoint: known identifier -> invoke schema, unknown -> 404
         insp = json.loads(
