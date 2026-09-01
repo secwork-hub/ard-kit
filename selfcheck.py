@@ -982,11 +982,14 @@ def main() -> int:
         )
         assert scope_entries[0]["displayName"] == "tool"
 
-        # object bin: keys are the command names verbatim
+        # object bin: the key is not the command name - npm links .bin/<key>
+        # after dropping the key's directory part. Keys are declared
+        # beta-first on purpose: catalog order must come from the sort, not
+        # from the publisher's declaration order.
         obj_ws = root / "pkgws-obj"
         (obj_ws / "scripts").mkdir(parents=True)
         (obj_ws / "package.json").write_text(
-            '{"name": "multi", "bin": {"alpha": "./a.js", "beta": "./b.js"}}\n',
+            '{"name": "multi", "bin": {"beta": "./b.js", "alpha": "./a.js"}}\n',
             encoding="utf-8",
         )
         obj_out = root / "pkg-obj-catalog.json"
@@ -1002,6 +1005,48 @@ def main() -> int:
             "urn:air:localhost:cli:beta",
         ], obj_entries
         assert [e["metadata"]["invoke"] for e in obj_entries] == ["alpha", "beta"]
+        # the package name is not an alias here: with several bins, "multi"
+        # would resolve to every command the package ships
+        assert [e["aliases"] for e in obj_entries] == [["alpha"], ["beta"]], (
+            obj_entries
+        )
+
+        # scoped, slashed, degenerate and colliding keys - in a workspace
+        # that is nothing but a package.json, no scripts/ dir at all.
+        # The live npm CLI (11.11.0 / node 24.14.1) links these exact
+        # fixtures as: tool, thing, @org, and a single `dup` for the
+        # a/dup + b/dup collision, with the later key winning the link.
+        keyed_ws = root / "pkgws-keys"
+        keyed_ws.mkdir()
+        (keyed_ws / "package.json").write_text(
+            '{"name": "@org/tool", "bin": {"@org/tool": "./cli.js", '
+            '"nested/thing": "./n.js", "@org/": "./x.js", '
+            '"a/dup": "./a.js", "b/dup": "./b.js"}}\n',
+            encoding="utf-8",
+        )
+        keyed_out = root / "pkg-keys-catalog.json"
+        r = subprocess.run(
+            [sys.executable, str(HERE / "ard_kit" / "catalogize.py"),
+             "--output", str(keyed_out)],
+            cwd=keyed_ws, capture_output=True, text=True,
+        )
+        assert r.returncode == 0, f"catalogize failed: {r.stderr}"
+        keyed = json.loads(keyed_out.read_text(encoding="utf-8"))["entries"]
+        # "_org" is the URL-safe slug of the command npm really links as
+        # "@org": one segment, not a scope smeared across two.
+        assert [e["identifier"] for e in keyed] == [
+            "urn:air:localhost:cli:_org",
+            "urn:air:localhost:cli:dup",
+            "urn:air:localhost:cli:thing",
+            "urn:air:localhost:cli:tool",
+        ], keyed
+        assert [e["metadata"]["invoke"] for e in keyed] == [
+            "@org", "dup", "thing", "tool",
+        ], keyed
+        # the colliding pair collapses into one command, later key wins
+        assert [e["metadata"]["entryPoint"] for e in keyed] == [
+            "./x.js", "./b.js", "./n.js", "./cli.js",
+        ], keyed
 
     print(
         "selfcheck OK: catalogize -> urn:air entries (py/sh/skill/mcp) + inspect sidecar, "

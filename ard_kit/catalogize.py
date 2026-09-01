@@ -524,11 +524,25 @@ def _package_json_entries(
         # cleaned by the slug regex after the fact.
         commands = [(dist.rsplit("/", 1)[-1], bin_field)]
     elif isinstance(bin_field, dict):
-        commands = [
-            (k, v)
-            for k, v in bin_field.items()
-            if isinstance(k, str) and k and isinstance(v, str) and v
-        ]
+        # npm links .bin/<key> only after dropping the directory part of the
+        # key, so the key is not the command name. Verified against the live
+        # npm CLI (11.11.0 / node 24.14.1): {"@org/tool": ...} installs as
+        # `tool`, {"deep/sub/dir": ...} as `dir`, {"trail//": ...} as
+        # `trail`, {"@org/": ...} as `@org` (kept, not dropped), and a later
+        # key wins a basename collision. Cataloging the raw key instead
+        # smeared the scope across two slug segments
+        # (urn:air:host:cli:_org:tool) - a URN the conformance regex accepts
+        # and no installed command answers to. Sorted, because declaration
+        # order is the publisher's whim and the rest of the catalog is
+        # deterministic.
+        linked: dict[str, str] = {}
+        for k, v in bin_field.items():
+            if not (isinstance(k, str) and isinstance(v, str) and v):
+                continue
+            name = k.rstrip("/").rsplit("/", 1)[-1]
+            if name:
+                linked[name] = v
+        commands = sorted(linked.items())
     else:
         return [], {}
     rel = manifest.relative_to(root) if manifest.is_relative_to(root) else manifest
@@ -553,7 +567,15 @@ def _package_json_entries(
             # declaration that puts it on PATH.
             "url": f"file://{manifest}",
             "tags": keywords[:10],
-            "aliases": [command] if command == dist else [command, dist],
+            # The package name aliases the command only when the package
+            # ships exactly one: with several bins, `multi` was an alias of
+            # every command it declares, so one alias resolved to four
+            # different identifiers.
+            "aliases": (
+                [command]
+                if command == dist or len(commands) > 1
+                else [command, dist]
+            ),
             **({"representativeQueries": rq} if len(rq) >= 2 else {}),
             "metadata": {
                 "keywords": ", ".join(keywords),

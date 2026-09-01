@@ -45,8 +45,12 @@ from the module behind the entry point (flat and src layouts),
 
 The third reads `bin` from `package.json` the way npm resolves it itself:
 the string form is the package name without its scope (`@org/tool` installs
-as `.bin/tool`, so it is cataloged as `urn:air:<host>:cli:tool`), the object
-form takes the keys. JavaScript has no argparse to mine, so `arguments`
+as `.bin/tool`, so it is cataloged as `urn:air:<host>:cli:tool`), and the
+object form follows npm's `.bin/` resolution rather than the raw key: the
+directory part of a key is dropped (`@org/tool` links as `tool`,
+`deep/sub/dir` as `dir`), a later key wins a basename collision, and the
+commands are cataloged sorted instead of in declaration order.
+JavaScript has no argparse to mine, so `arguments`
 stays empty — a declared command is cataloged, not validated, and a `bin`
 path that does not exist yet is the publisher's problem rather than the
 catalogizer's. A workspace shipping both manifests is read as Python:
@@ -70,7 +74,7 @@ spec. The original registry server code was lost in a workspace cleanup;
 
 | File | Role |
 |------|------|
-| `ard_kit/catalogize.py` | Scans directories for `.py`/`.sh` scripts (AST docstrings, argparse flags, shell header comments), `SKILL.md` agent skills (YAML frontmatter → `text/markdown; profile="urn:air:agent-skills"` entries) and `.mcp.json` MCP client configs (→ `application/mcp-server-card+json` per server; env values never cataloged). Also reads the commands a package already declares straight from the workspace manifest, with no file scan at all — `[project.scripts]` in `pyproject.toml`, `bin` in `package.json` (string form unscoped, the way npm links it into `.bin/`; object form by key) — cataloged as `cli` entries. Emits ARD entries into `ai-catalog.json` plus an `ai-catalog.inspect.json` invoke-schema sidecar. Stdlib only. |
+| `ard_kit/catalogize.py` | Scans directories for `.py`/`.sh` scripts (AST docstrings, argparse flags, shell header comments), `SKILL.md` agent skills (YAML frontmatter → `text/markdown; profile="urn:air:agent-skills"` entries) and `.mcp.json` MCP client configs (→ `application/mcp-server-card+json` per server; env values never cataloged). Also reads the commands a package already declares straight from the workspace manifest, with no file scan at all — `[project.scripts]` in `pyproject.toml`, `bin` in `package.json` (string form unscoped, the way npm links it into `.bin/`; object form by the name npm links each key as, sorted) — cataloged as `cli` entries. Emits ARD entries into `ai-catalog.json` plus an `ai-catalog.inspect.json` invoke-schema sidecar. Stdlib only. |
 | `ard_kit/registry.py` | Minimal HTTP registry: serves the manifest and `POST /search` (token-overlap ranking, `pageToken` paging), `GET /agents` (deterministic listing), `POST /explore` (facet counts over the matched set), optional `--upstreams` federation fan-out, `GET /inspect` over the sidecar, optional `--token` bearer auth. Stdlib only. |
 | `ard_kit/mcp_server.py` | MCP stdio front over the same catalog: `ard_search` (ranked summaries) and `ard_inspect` (invoke command + CLI arguments) as MCP tools, so an editor mounts a command instead of being handed a URL. Stdlib only. |
 | `selfcheck.py` | End-to-end pipeline check over a temp workspace: catalogize, ranking, schema conformance, the invoke sidecar, bearer auth, the MCP front, two-registry federation and declared entry points. New extraction contracts are pre-registered here as expected failures before the code that satisfies them exists. |
