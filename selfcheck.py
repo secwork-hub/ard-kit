@@ -130,7 +130,7 @@ def main() -> int:
         # 1. catalogize
         out = root / "ai-catalog.json"
         r = subprocess.run(
-            [sys.executable, str(HERE / "catalogize.py"), "--dir", "scripts",
+            [sys.executable, str(HERE / "ard_kit" / "catalogize.py"), "--dir", "scripts",
              "--output", str(out)],
             cwd=root, capture_output=True, text=True,
         )
@@ -228,7 +228,7 @@ def main() -> int:
 
         # 3. search (library-level, no server needed for the check)
         sys.path.insert(0, str(HERE))
-        from registry import default_public_url, make_handler, search_catalog
+        from ard_kit.registry import default_public_url, make_handler, search_catalog
 
         total, hits = search_catalog(catalog, "enumerate subdomains", None, 5)
         assert hits and hits[0]["displayName"] == "scan_subdomains", hits
@@ -397,7 +397,7 @@ def main() -> int:
         server2.shutdown()
 
         # 6. MCP front: same catalog, stdio JSON-RPC instead of HTTP
-        from mcp_server import call_tool, handle_request
+        from ard_kit.mcp_server import call_tool, handle_request
 
         init = handle_request(
             {"jsonrpc": "2.0", "id": 1, "method": "initialize",

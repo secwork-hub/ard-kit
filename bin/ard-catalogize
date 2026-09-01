@@ -1,3 +1,4 @@
 #!/bin/sh
-# ARD catalogizer entry point (plugin bin/ wrapper; python3 stdlib only).
-exec python3 "$(dirname "$0")/../catalogize.py" "$@"
+# Plugin entry point. PYTHONPATH keeps -m working from any cwd.
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+exec env PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m ard_kit.catalogize "$@"

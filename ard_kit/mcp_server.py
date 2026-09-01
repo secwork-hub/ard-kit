@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""MCP front for the local ARD catalog: discovery over stdio, no HTTP.
+
+The registry only speaks HTTP, which means an agent host has to be told a
+URL before it can find anything. Editors that speak MCP (Claude Desktop,
+Cursor, Qoder) mount a command instead, so this exposes the same two
+operations — search the catalog, inspect one entry — as MCP tools.
+
+Wire format is the MCP stdio transport: newline-delimited JSON-RPC 2.0,
+one request object per line in, one response object per line out.
+
+    {"mcpServers": {"ard": {"command": "python3",
+                            "args": ["mcp_server.py",
+                                     "--catalog", "ai-catalog.json"]}}}
+
+ponytail: no HTTP client, no SDK, no session state — search_catalog() and
+the inspect sidecar already are the implementation; this file is only the
+wire adapter over them.
+
+Usage:
+    python3 mcp_server.py --catalog ai-catalog.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any, TextIO
+
+from ard_kit.registry import load_catalog, search_catalog
+
+PROTOCOL_VERSION = "2025-06-18"
+
+# Tool names stay [a-z_]: several hosts reject a dot in a tool name.
+TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "ard_search",
+        "description": (
+            "Search the local ARD catalog by intent and return ranked "
+            "capabilities (scripts, agent skills, MCP servers). Returns "
+            "summaries only; call ard_inspect before running one."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {
+                    "type": "string",
+                    "description": "What the task needs, in plain words.",
+                },
+                "type": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional media types to filter by.",
+                },
+                "pageSize": {
+                    "type": "integer",
+                    "description": "Maximum results (default 5, capped at 100).",
+                },
+            },
+            "required": ["text"],
+        },
+    },
+    {
+        "name": "ard_inspect",
+        "description": (
+            "Return the invoke command and CLI arguments for one catalog "
+            "entry, addressed by the urn:air identifier ard_search returned."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "identifier": {
+                    "type": "string",
+                    "description": "urn:air:... identifier from ard_search.",
+                },
+            },
+            "required": ["identifier"],
+        },
+    },
+]
+
+
+def _result(payload: Any, is_error: bool = False) -> dict[str, Any]:
+    """Wrap a payload as an MCP tool result.
+
+    Tool errors travel inside the result, not as JSON-RPC errors: the model
+    is meant to read them and try something else.
+    """
+    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    return {"content": [{"type": "text", "text": text}], "isError": is_error}
+
+
+def call_tool(
+    name: str, arguments: dict[str, Any], catalog_path: Path
+) -> dict[str, Any]:
+    """Run one tool call against the catalog on disk."""
+    if name == "ard_search":
+        text = str(arguments.get("text", "")).strip()
+        if not text:
+            return _result({"error": "text is required"}, True)
+        type_filter = arguments.get("type")
+        # Model-supplied: a bare string would substring-match, anything else
+        # has no business reaching the scorer.
+        if isinstance(type_filter, str):
+            type_filter = [type_filter]
+        elif not isinstance(type_filter, list):
+            type_filter = None
+        try:
+            page_size = int(arguments.get("pageSize") or 5)
+        except (TypeError, ValueError):
+            page_size = 5
+        try:
+            catalog = load_catalog(catalog_path)
+        except (OSError, json.JSONDecodeError) as exc:
+            return _result({"error": f"catalog unreadable: {exc}"}, True)
+        total, hits = search_catalog(catalog, text, type_filter, page_size)
+        # Summaries only: a whole entry costs the model context for fields it
+        # cannot act on. The invoke schema comes from ard_inspect, once.
+        results = [
+            {
+                "identifier": hit.get("identifier"),
+                "displayName": hit.get("displayName"),
+                "description": hit.get("description"),
+                "type": hit.get("type"),
+                "score": hit.get("score"),
+            }
+            for hit in hits
+        ]
+        return _result({"totalResults": total, "results": results})
+
+    if name == "ard_inspect":
+        identifier = str(arguments.get("identifier", "")).strip()
+        if not identifier:
+            return _result({"error": "identifier is required"}, True)
+        try:
+            schemas = json.loads(
+                catalog_path.with_suffix(".inspect.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+        except (OSError, json.JSONDecodeError):
+            # Sidecar is an ard-kit extension; without it inspect is absent,
+            # not broken.
+            return _result({"error": "no inspect sidecar next to catalog"}, True)
+        schema = schemas.get(identifier) if isinstance(schemas, dict) else None
+        if schema is None:
+            return _result({"error": f"unknown identifier: {identifier}"}, True)
+        return _result({"identifier": identifier, **schema})
+
+    return _result({"error": f"unknown tool: {name}"}, True)
+
+
+def handle_request(
+    request: dict[str, Any], catalog_path: Path
+) -> dict[str, Any] | None:
+    """Map one JSON-RPC request to its response; None for a notification."""
+    request_id = request.get("id")
+    method = str(request.get("method", ""))
+    if request_id is None:
+        # Notification (notifications/initialized and friends): the spec says
+        # answer nothing at all, not even an empty result.
+        return None
+    params = request.get("params")
+    params = params if isinstance(params, dict) else {}
+
+    if method == "initialize":
+        asked = params.get("protocolVersion")
+        result: dict[str, Any] = {
+            # Echo the version the client named: it knows its own transport,
+            # and both sides only use the subset below anyway.
+            "protocolVersion": asked if isinstance(asked, str) else PROTOCOL_VERSION,
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "ard-kit", "version": "0.9.4"},
+        }
+    elif method == "tools/list":
+        result = {"tools": TOOLS}
+    elif method == "tools/call":
+        arguments = params.get("arguments")
+        result = call_tool(
+            str(params.get("name", "")),
+            arguments if isinstance(arguments, dict) else {},
+            catalog_path,
+        )
+    elif method == "ping":
+        result = {}
+    else:
+        return {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "error": {"code": -32601, "message": f"method not found: {method}"},
+        }
+    return {"jsonrpc": "2.0", "id": request_id, "result": result}
+
+
+def _write(stream: TextIO, payload: dict[str, Any]) -> None:
+    stream.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    stream.flush()
+
+
+def serve(stream_in: TextIO, stream_out: TextIO, catalog_path: Path) -> int:
+    """Read requests until stdin closes; the host owns our lifetime."""
+    for line in stream_in:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            request = json.loads(line)
+        except ValueError:
+            # No id to answer against, so JSON-RPC says report it against null
+            # rather than dying on one bad line.
+            _write(stream_out, {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32700, "message": "parse error"},
+            })
+            continue
+        if not isinstance(request, dict):
+            _write(stream_out, {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32600, "message": "invalid request"},
+            })
+            continue
+        response = handle_request(request, catalog_path)
+        if response is not None:
+            _write(stream_out, response)
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="MCP stdio front over an ard-kit catalog.",
+    )
+    parser.add_argument(
+        "--catalog",
+        default="ai-catalog.json",
+        help="Catalog file produced by catalogize.py (default: ./ai-catalog.json).",
+    )
+    args = parser.parse_args()
+    catalog_path = Path(args.catalog)
+    if not catalog_path.exists():
+        # stderr only: stdout is the protocol channel and must stay JSON.
+        print(
+            f"WARNING: catalog not found: {catalog_path} "
+            "(tools will error until catalogize.py runs)",
+            file=sys.stderr,
+        )
+    return serve(sys.stdin, sys.stdout, catalog_path)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

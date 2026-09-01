@@ -1,0 +1,11 @@
+LICENSE
+README.md
+catalogize.py
+mcp_server.py
+pyproject.toml
+registry.py
+agentic_ard_kit.egg-info/PKG-INFO
+agentic_ard_kit.egg-info/SOURCES.txt
+agentic_ard_kit.egg-info/dependency_links.txt
+agentic_ard_kit.egg-info/entry_points.txt
+agentic_ard_kit.egg-info/top_level.txt

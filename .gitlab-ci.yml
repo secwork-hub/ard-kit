@@ -19,6 +19,10 @@ selfcheck:
 
       from selfcheck import SAMPLES
 
+      # cwd below is the temp dir, so the catalogizer needs an absolute path:
+      # a relative "catalogize.py" resolved against the temp dir and the job
+      # died with Errno 2 — masked until now by the missing runner quota.
+      project = Path.cwd()
       root = Path(tempfile.mkdtemp())
       scripts = root / "scripts"
       for name, body in SAMPLES.items():
@@ -26,8 +30,8 @@ selfcheck:
           p.parent.mkdir(parents=True, exist_ok=True)
           p.write_text(body, encoding="utf-8")
       subprocess.run(
-          [sys.executable, "catalogize.py", "--dir", "scripts",
-           "--output", str(root / "ai-catalog.json")],
+          [sys.executable, str(project / "ard_kit" / "catalogize.py"),
+           "--dir", "scripts", "--output", str(root / "ai-catalog.json")],
           cwd=root, check=True,
       )
       r = subprocess.run(

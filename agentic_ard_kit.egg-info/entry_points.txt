@@ -1,0 +1,4 @@
+[console_scripts]
+ard-catalogize = catalogize:main
+ard-mcp = mcp_server:main
+ard-registry = registry:main

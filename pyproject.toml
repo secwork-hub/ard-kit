@@ -1,7 +1,7 @@
-# Packaging only. The runtime stays stdlib-only: no dependencies below,
-# just console entry points over the flat modules. selfcheck.py is left out
-# of the wheel on purpose — it is the repo's test harness, and CI imports it
-# from the checkout, not from an install.
+# Packaging only. The runtime stays stdlib-only: no dependencies below, just
+# console entry points over the ard_kit package. selfcheck.py stays at the
+# repo root on purpose — it is the test harness, and CI imports it from the
+# checkout, not from an install.
 [build-system]
 requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
@@ -38,9 +38,9 @@ Issues = "https://gitlab.com/ameobius-ai/ard-kit/-/issues"
 
 # Same three commands as bin/, minus the PATH juggling.
 [project.scripts]
-ard-catalogize = "catalogize:main"
-ard-registry = "registry:main"
-ard-mcp = "mcp_server:main"
+ard-catalogize = "ard_kit.catalogize:main"
+ard-registry = "ard_kit.registry:main"
+ard-mcp = "ard_kit.mcp_server:main"
 
 [tool.setuptools]
-py-modules = ["catalogize", "registry", "mcp_server"]
+packages = ["ard_kit"]

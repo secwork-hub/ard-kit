@@ -16,6 +16,6 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Compile check
-        run: python -m py_compile catalogize.py registry.py selfcheck.py
+        run: python -m py_compile ard_kit/catalogize.py ard_kit/registry.py ard_kit/mcp_server.py selfcheck.py
       - name: End-to-end selfcheck
         run: python selfcheck.py
