@@ -130,7 +130,7 @@ def main() -> int:
         # 1. catalogize
         out = root / "ai-catalog.json"
         r = subprocess.run(
-            [sys.executable, str(HERE / "catalogize.py"), "--dir", "scripts",
+            [sys.executable, str(HERE / "ard_kit" / "catalogize.py"), "--dir", "scripts",
              "--output", str(out)],
             cwd=root, capture_output=True, text=True,
         )

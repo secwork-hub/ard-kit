@@ -29,7 +29,7 @@ import sys
 from pathlib import Path
 from typing import Any, TextIO
 
-from registry import load_catalog, search_catalog
+from ard_kit.registry import load_catalog, search_catalog
 
 PROTOCOL_VERSION = "2025-06-18"
 
