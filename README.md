@@ -200,6 +200,26 @@ for the single entry the agent actually runs. The catalog is re-read per
 call, so re-running `ard-catalogize` is picked up without a restart, and the
 host owns the process lifetime — the server exits when stdin closes.
 
+### Wiring agent harnesses
+
+Two lanes; pick per harness, they serve the same catalog:
+
+1. **MCP lane** — native tools, present in every session's tool list. Any
+   MCP client runs the stdio front (`ard-mcp --catalog <absolute path to
+   catalog.json>`); the JSON block above is the generic mount, and harnesses
+   with a CLI write the same config for you (Hermes: `hermes mcp add <name>
+   --command ard-mcp --args ...` — the args option must come last). The
+   front reads the catalog file directly, so it works while the HTTP
+   registry is down; refresh is just re-running `ard-catalogize`.
+2. **Skill lane** — a `SKILL.md` documenting the HTTP registry
+   (`/search`, `/inspect`, bearer token sourced out-of-band) loaded by the
+   harness like any other skill. Zero prompt cost until triggered, and
+   paging/filtering live server-side; the trade is that the agent must
+   follow curl instructions instead of calling a tool.
+
+Running one catalog over both lanes is normal: skills for the agents that
+read docs, MCP for the agents that call tools.
+
 ## Entry shape
 
 Each catalog entry carries the fields ARD consumers key on:
