@@ -21,14 +21,17 @@ mechanism.
 
 ## Publish what you already have
 
-Two shapes, both zero-config:
+Three shapes, all zero-config:
 
 ```bash
 # A folder of scripts: docstrings, argparse flags, SKILL.md, .mcp.json
 ard-catalogize --dir scripts
 
-# A packaged repo: console commands it already declares
+# A packaged Python repo: console commands it already declares
 cd my-project && ard-catalogize
+
+# An npm package: the bin field it already declares
+cd my-node-project && ard-catalogize
 ```
 
 The first walks the directory — `*.py` and `*.sh` files (first docstring or
