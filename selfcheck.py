@@ -150,6 +150,26 @@ def main() -> int:
             * 3, encoding="utf-8"
         )
 
+        # 0b. frontmatter scalars: the same quote-pair rule as the /agents
+        # filter, one layer earlier. strip() with a character class ate the
+        # closing quote of a declared media type and the catalog carried the
+        # mangled value, so nothing downstream could ever match it.
+        from ard_kit.catalogize import _frontmatter
+
+        fm = _frontmatter(
+            "---\n"
+            'name: "audit-tls"\n'
+            "label: 'single'\n"
+            'type: text/markdown; profile="urn:air:agent-skills"\n'
+            'description: Flags anything "expiring soon"\n'
+            "---\n"
+            "body\n"
+        )
+        assert fm["name"] == "audit-tls", fm
+        assert fm["label"] == "single", fm
+        assert fm["type"] == 'text/markdown; profile="urn:air:agent-skills"', fm
+        assert fm["description"] == 'Flags anything "expiring soon"', fm
+
         # 1. catalogize
         out = root / "ai-catalog.json"
         r = subprocess.run(

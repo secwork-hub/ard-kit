@@ -790,8 +790,10 @@ def main() -> int:
         + f" (catalog: {catalog_path})"
     )
     print("  manifest: GET  /.well-known/ard.json")
-    print(f"  inspect:  GET  /inspect?identifier=<urn>")
+    print("  inspect:  GET  /inspect?identifier=<urn>")
+    print("  list:     GET  /agents?filter=&orderBy=&pageSize=&pageToken=")
     print(f"  search:   POST /search   (upstreams: {upstreams or 'none'})")
+    print("  explore:  POST /explore  (facet counts over the matched set)")
     if token:
         print("  auth:     bearer token required (except /health)")
     try:

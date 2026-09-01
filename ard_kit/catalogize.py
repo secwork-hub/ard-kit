@@ -117,7 +117,17 @@ def _frontmatter(text: str) -> dict[str, str]:
             if value and value[0] in ">|":  # folded/literal block scalar
                 style, block = value, []
             else:
-                style, block = " ", [value.strip("\"'")] if value else []
+                # Quotes come off only as a matching outer pair. A character
+                # class tore a lone trailing quote off values like
+                # 'profile="urn:air:agent-skills"', and the mangled string
+                # went into the catalog, where nothing could match it again.
+                if (
+                    len(value) >= 2
+                    and value[0] == value[-1]
+                    and value[0] in "\"'"
+                ):
+                    value = value[1:-1]
+                style, block = " ", [value] if value else []
         elif key is not None and line.strip() and not line.startswith("#"):
             # top-level comments are YAML comments, not block content;
             # indented "#"-lines stay (can't tell content from comment).
