@@ -19,6 +19,31 @@ ARD is the discovery layer that sits in front of MCP (tools), Skills
 can help with this task?"* — invocation stays with the resource's own
 mechanism.
 
+## Publish what you already have
+
+Two shapes, both zero-config:
+
+```bash
+# A folder of scripts: docstrings, argparse flags, SKILL.md, .mcp.json
+ard-catalogize --dir scripts
+
+# A packaged repo: console commands it already declares
+cd my-project && ard-catalogize
+```
+
+The first walks the directory — `*.py` and `*.sh` files (first docstring or
+header comment as the description, argparse flags as the invoke schema),
+`SKILL.md` agent skills, `.mcp.json` client configs. The second reads
+`[project.scripts]` from the workspace manifest and catalogs the commands
+your package already ships: `urn:air:<host>:cli:<command>`, arguments mined
+from the module behind the entry point (flat and src layouts),
+`distribution` and `version` from `[project]`. A packaged repo with no
+`scripts/` directory is a normal case, not an error.
+
+What you do not do: write metadata files, decorate your code, register an
+account, or install anything beyond the Python 3.10+ stdlib. If a tool is
+already documented for humans, it is already documented for agents.
+
 ## Why this exists
 
 The pieces started life as a private in-house integration — a catalogizer
