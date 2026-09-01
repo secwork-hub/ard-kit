@@ -920,7 +920,7 @@ def main() -> int:
     print(
         "selfcheck OK: catalogize -> urn:air entries (py/sh/skill/mcp) + inspect sidecar, "
         "ranking, manifest advert, explore facets, /search + /agents paging, "
-        "/inspect, bearer auth, MCP front, federation"
+        "/inspect, bearer auth, MCP front, federation, declared entry points"
     )
     return 0
 
