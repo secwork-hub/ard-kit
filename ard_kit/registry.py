@@ -71,7 +71,10 @@ def score_entry(entry: dict[str, Any], query_tokens: set[str]) -> float:
     for text, weight in fields:
         hit = query_tokens & _tokens(text)
         score += weight * len(hit) / max(len(query_tokens), 1)
-    return round(score, 4)
+    # Normalize by the total field weight. A full displayName hit used to
+    # return 3.0, which the 0-100 band clamped to 100 along with every
+    # other decent match. A constant divisor rescales without reordering.
+    return round(score / sum(weight for _, weight in fields), 4)
 
 
 def search_catalog(
