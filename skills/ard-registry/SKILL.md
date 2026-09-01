@@ -5,8 +5,8 @@ description: Find existing tools/scripts by intent via the local ARD registry (d
 
 # ARD registry (discover → inspect → run → discard)
 
-ard-kit ships a stdlib-only ARD v0.91 registry (`registry.py`) and a
-catalogizer (`catalogize.py`, also on PATH as `ard-registry` /
+ard-kit ships a stdlib-only ARD v0.91 registry (`ard_kit/registry.py`) and a
+catalogizer (`ard_kit/catalogize.py`, also on PATH as `ard-registry` /
 `ard-catalogize` via the plugin `bin/`). Serve a catalog, then query it
 before writing new tooling.
 

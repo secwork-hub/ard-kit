@@ -21,14 +21,14 @@ jobs:
         run: git clone --depth 1 https://github.com/ards-project/ard-spec.git .ard-spec
 
       - name: Catalog this repository
-        run: python catalogize.py --dir . --output ai-catalog.json --host ard-kit.example.com --quiet
+        run: python -m ard_kit.catalogize --dir . --output ai-catalog.json --host ard-kit.example.com --quiet
 
       - name: Manifest conformance
         run: python .ard-spec/conformance/bin/conformance-test manifest ai-catalog.json
 
       - name: Registry conformance
         run: |
-          ARD_REGISTRY_TOKEN=ci-token python registry.py \
+          ARD_REGISTRY_TOKEN=ci-token python -m ard_kit.registry \
             --catalog ai-catalog.json --port 8390 --domain ard-kit.example.com &
           for _ in $(seq 1 40); do
             curl -sf http://127.0.0.1:8390/health > /dev/null && break
