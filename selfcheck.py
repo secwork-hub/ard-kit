@@ -269,6 +269,90 @@ def main() -> int:
             "arguments"
         ] == [], sidecar
 
+        # 2c. declared console entry points: a packaged repo publishes
+        # commands, not files. Nothing in this fixture exists on disk as a
+        # runnable script - the entry-point module only imports as
+        # `-m demo.audit` - so a file-level scan cannot see it. The manifest
+        # deliberately carries a commented table header, a trailing comment
+        # on a value and src-layout: the subset TOML reader has to survive
+        # all three.
+        proj = root / "packaged"
+        (proj / "src" / "demo").mkdir(parents=True, exist_ok=True)
+        (proj / "pyproject.toml").write_text(
+            "[build-system]  # not our table\n"
+            'requires = ["setuptools"]\n'
+            "\n"
+            "[project]  # fields the publisher already maintains\n"
+            'name = "demo-kit"\n'
+            'version = "2.1.0"  # bumped by release tooling\n'
+            'description = "Audits station certificates and rotates them."\n'
+            "\n"
+            "[project.scripts]\n"
+            'demo-audit = "demo.audit:main"\n'
+            'demo-rotate = "demo.rotate:main"\n',
+            encoding="utf-8",
+        )
+        (proj / "src" / "demo" / "audit.py").write_text(
+            '"""Audit certificates across the fleet."""\n'
+            "import argparse\n\n\n"
+            "def main() -> int:\n"
+            "    parser = argparse.ArgumentParser()\n"
+            "    parser.add_argument('--host', help='host to audit')\n"
+            "    return 0\n",
+            encoding="utf-8",
+        )
+        pout = proj / "ai-catalog.json"
+        r = subprocess.run(
+            [sys.executable, str(HERE / "ard_kit" / "catalogize.py"),
+             "--output", str(pout)],
+            cwd=proj, capture_output=True, text=True,
+        )
+        # No scripts/ directory at all: this used to exit 1 before anything
+        # read the manifest, which made packaged repos uncatalogable.
+        assert r.returncode == 0, f"packaged catalogize failed: {r.stderr}"
+        pcat = json.loads(pout.read_text(encoding="utf-8"))
+        assert len(pcat["entries"]) == 2, pcat["entries"]
+        cli = {e["identifier"]: e for e in pcat["entries"]}
+        audit = cli["urn:air:localhost:cli:demo-audit"]
+        assert audit["displayName"] == "demo-audit", audit
+        # the publisher's own line, not a filename guess
+        assert audit["description"] == (
+            "Audits station certificates and rotates them."
+        ), audit
+        assert audit["metadata"]["invoke"] == "demo-audit", audit
+        assert audit["metadata"]["entryPoint"] == "demo.audit:main", audit
+        assert audit["metadata"]["distribution"] == "demo-kit", audit
+        assert audit["metadata"]["version"] == "2.1.0", audit
+        for entry in pcat["entries"]:
+            assert ("url" in entry) != ("data" in entry), entry
+            assert entry["representativeQueries"][0] == entry["description"], entry
+            for k, v in entry.get("metadata", {}).items():
+                assert isinstance(v, (str, int, float, bool)) or v is None, (k, v)
+        # arguments are mined from the module behind the entry point, found
+        # under src/ as well as at the root
+        psidecar = json.loads(pout.with_suffix(".inspect.json").read_text())
+        assert psidecar["urn:air:localhost:cli:demo-audit"]["arguments"] == [
+            {"name": "--host", "kind": "option", "help": "host to audit"}
+        ], psidecar
+        # an entry point whose module is not in the tree yields an empty
+        # schema instead of aborting the scan
+        assert psidecar["urn:air:localhost:cli:demo-rotate"][
+            "arguments"
+        ] == [], psidecar
+        # additive only: a manifest without [project.scripts] contributes
+        # nothing and the original no-scan-dirs failure still fires
+        bare = root / "bare"
+        bare.mkdir()
+        (bare / "pyproject.toml").write_text(
+            "[project]\n" 'name = "bare"\n', encoding="utf-8"
+        )
+        r = subprocess.run(
+            [sys.executable, str(HERE / "ard_kit" / "catalogize.py")],
+            cwd=bare, capture_output=True, text=True,
+        )
+        assert r.returncode == 1, r.stdout
+        assert "no scan directories found" in r.stderr, r.stderr
+
         # 3. search (library-level, no server needed for the check)
         sys.path.insert(0, str(HERE))
         from ard_kit.registry import (
