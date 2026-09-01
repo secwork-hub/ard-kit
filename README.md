@@ -27,9 +27,9 @@ spec. The original registry server code was lost in a workspace cleanup;
 
 | File | Role |
 |------|------|
-| `catalogize.py` | Scans directories for `.py`/`.sh` scripts (AST docstrings, argparse flags, shell header comments), `SKILL.md` agent skills (YAML frontmatter → `text/markdown; profile="urn:air:agent-skills"` entries) and `.mcp.json` MCP client configs (→ `application/mcp-server-card+json` per server; env values never cataloged), emits ARD entries into `ai-catalog.json` plus an `ai-catalog.inspect.json` invoke-schema sidecar. Stdlib only. |
-| `registry.py` | Minimal HTTP registry: serves the manifest and `POST /search` (token-overlap ranking), `POST /explore` (501 opt-out), optional `--upstreams` federation fan-out, `GET /inspect` over the sidecar, optional `--token` bearer auth. Stdlib only. |
-| `mcp_server.py` | MCP stdio front over the same catalog: `ard_search` (ranked summaries) and `ard_inspect` (invoke command + CLI arguments) as MCP tools, so an editor mounts a command instead of being handed a URL. Stdlib only. |
+| `ard_kit/catalogize.py` | Scans directories for `.py`/`.sh` scripts (AST docstrings, argparse flags, shell header comments), `SKILL.md` agent skills (YAML frontmatter → `text/markdown; profile="urn:air:agent-skills"` entries) and `.mcp.json` MCP client configs (→ `application/mcp-server-card+json` per server; env values never cataloged), emits ARD entries into `ai-catalog.json` plus an `ai-catalog.inspect.json` invoke-schema sidecar. Stdlib only. |
+| `ard_kit/registry.py` | Minimal HTTP registry: serves the manifest and `POST /search` (token-overlap ranking), `POST /explore` (501 opt-out), optional `--upstreams` federation fan-out, `GET /inspect` over the sidecar, optional `--token` bearer auth. Stdlib only. |
+| `ard_kit/mcp_server.py` | MCP stdio front over the same catalog: `ard_search` (ranked summaries) and `ard_inspect` (invoke command + CLI arguments) as MCP tools, so an editor mounts a command instead of being handed a URL. Stdlib only. |
 | `selfcheck.py` | End-to-end pipeline check: catalogize a temp dir, run search, assert ranking. |
 | `systemd/ard-registry.service` | Unit template for running the registry as a user service. |
 
@@ -43,9 +43,9 @@ pipx install .         # same, from a checkout
 ```
 
 This installs `ard-catalogize`, `ard-registry` and `ard-mcp` — the same
-entry points as `python3 catalogize.py`, `python3 registry.py` and
-`python3 mcp_server.py`. Running straight from a clone stays supported and
-needs no install at all.
+entry points as `python3 -m ard_kit.catalogize`, `python3 -m ard_kit.registry`
+and `python3 -m ard_kit.mcp_server`. Running straight from a clone stays
+supported and needs no install at all.
 
 ## Qoder plugin
 
@@ -68,10 +68,10 @@ qoder plugins validate ./ard-kit  # manifest + component check
 
 ```bash
 # 1. Catalog your scripts and agent skills (default scan dir: ./scripts)
-python3 catalogize.py --dir scripts --dir .agents/skills --host myhost.example.com
+python3 -m ard_kit.catalogize --dir scripts --dir .agents/skills --host myhost.example.com
 
 # 2. Serve it
-python3 registry.py --catalog ai-catalog.json --port 8390
+python3 -m ard_kit.registry --catalog ai-catalog.json --port 8390
 
 # 3. Search (the ARD registry API shape)
 curl -s http://127.0.0.1:8390/search \
@@ -103,8 +103,8 @@ leaves loopback. For service deployments prefer the `ARD_REGISTRY_TOKEN`
 environment variable over `--token` — the command line is world-readable:
 
 ```bash
-python3 registry.py --catalog ai-catalog.json --port 8390 --token "$(openssl rand -hex 16)"
-# or: ARD_REGISTRY_TOKEN=<token> python3 registry.py --catalog ai-catalog.json --port 8390
+python3 -m ard_kit.registry --catalog ai-catalog.json --port 8390 --token "$(openssl rand -hex 16)"
+# or: ARD_REGISTRY_TOKEN=<token> python3 -m ard_kit.registry --catalog ai-catalog.json --port 8390
 ```
 
 A token that is set but empty is rejected at startup (fail closed).
@@ -115,7 +115,7 @@ registry and carries a clamped score); `"federation": "referrals"` returns the p
 a `referrals` array instead; `"federation": "none"` stays local:
 
 ```bash
-python3 registry.py --catalog ai-catalog.json --port 8390 \
+python3 -m ard_kit.registry --catalog ai-catalog.json --port 8390 \
   --upstreams https://peer.example.com --public-url https://me.example.com
 ```
 
@@ -136,8 +136,9 @@ is also served over stdio — no server to start, no port, no token:
   "mcpServers": {
     "ard": {
       "command": "python3",
-      "args": ["/path/to/ard-kit/mcp_server.py",
-               "--catalog", "/path/to/ai-catalog.json"]
+      "args": ["-m", "ard_kit.mcp_server",
+               "--catalog", "/path/to/ai-catalog.json"],
+      "cwd": "/path/to/ard-kit"
     }
   }
 }
@@ -155,7 +156,7 @@ Two tools, the same discover → inspect → run contract:
 
 Search deliberately returns summaries only: the invoke schema arrives once,
 for the single entry the agent actually runs. The catalog is re-read per
-call, so re-running `catalogize.py` is picked up without a restart, and the
+call, so re-running `ard-catalogize` is picked up without a restart, and the
 host owns the process lifetime — the server exits when stdin closes.
 
 ## Entry shape
