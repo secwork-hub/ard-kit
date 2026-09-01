@@ -743,10 +743,100 @@ def main() -> int:
         assert call_tool("ard_inspect", {"identifier": "urn:air:nope"}, out)["isError"]
         assert call_tool("ard_nope", {}, out)["isError"]
 
+        # 7. federation: a second registry, fanned out to and merged
+        peer_out = root / "peer-catalog.json"
+        peer_out.write_text(
+            json.dumps({"specVersion": "1.0", "entries": [{
+                "identifier": "urn:air:peer.local:script:scripts:scan_ports",
+                "displayName": "scan_ports",
+                "description": "Enumerate open ports on a host.",
+                "type": "application/vnd.ard-kit.script+json",
+                "url": "http://peer.local/scripts/scan_ports.py",
+                "representativeQueries": ["scan ports", "open ports"],
+            }]}),
+            encoding="utf-8",
+        )
+        peer = ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            make_handler(peer_out, "peer.local", "http://peer.local", []),
+        )
+        peer_base = f"http://127.0.0.1:{peer.server_address[1]}"
+        threading.Thread(target=peer.serve_forever, daemon=True).start()
+        fed = ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            make_handler(out, "localhost", "http://127.0.0.1", [peer_base]),
+        )
+        fed_base = f"http://127.0.0.1:{fed.server_address[1]}"
+        threading.Thread(target=fed.serve_forever, daemon=True).start()
+
+        def fed_search(payload: dict) -> dict:
+            req = urllib.request.Request(
+                fed_base + "/search", data=json.dumps(payload).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            return json.loads(urllib.request.urlopen(req).read())
+
+        def fed_code(payload: dict) -> int:
+            try:
+                fed_search(payload)
+                return 200
+            except urllib.error.HTTPError as e:
+                return e.code
+
+        fed_query = {"text": "scan ports"}
+        # federation:none is the baseline - only the rows this registry holds
+        local_only = fed_search({"query": fed_query, "federation": "none"})
+        local_total = local_only["totalResults"]
+        assert local_total >= 1, local_only
+        assert all(
+            r["source"] == "http://127.0.0.1" for r in local_only["results"]
+        ), local_only
+        # auto fans out: the peer row arrives tagged with the address we
+        # reached the peer at, not the public_url the peer advertises for
+        # itself - a source the client cannot dial back is useless
+        merged = fed_search({"query": fed_query, "federation": "auto"})
+        peer_rows = [r for r in merged["results"] if r["source"] == peer_base]
+        assert len(peer_rows) == 1, merged
+        assert peer_rows[0]["identifier"].endswith("scan_ports"), peer_rows
+        # totalResults counts the peer rows that actually came back, not what
+        # the peer holds: a peer page caps at pageSize, so the number is a
+        # floor for the union. Merged pages carry no cursor at all, because
+        # peer ordering is not stable enough to page through.
+        assert merged["totalResults"] == local_total + len(peer_rows), merged
+        assert "pageToken" not in merged, merged
+        clipped = fed_search({"query": fed_query, "pageSize": 1})
+        assert len(clipped["results"]) == 1, clipped
+        assert clipped["totalResults"] >= 2, clipped
+        assert "pageToken" not in clipped, clipped
+        # referrals: the peer is handed over instead of queried, and the
+        # answer stays local
+        referred = fed_search({"query": fed_query, "federation": "referrals"})
+        assert [r["url"] for r in referred["referrals"]] == [
+            peer_base + "/search"
+        ], referred
+        assert referred["totalResults"] == local_total, referred
+        # a cursor is only usable with federation off
+        cursor = _page_token_encode(1, query_fingerprint("scan ports", None))
+        assert fed_code({"query": fed_query, "pageToken": cursor}) == 400
+        assert fed_code({
+            "query": fed_query, "pageToken": cursor, "federation": "none",
+        }) == 200
+        # fail-soft: a peer that is down degrades to the local answer.
+        # server_close too - a still-bound port makes the fan-out wait out
+        # its 3s timeout instead of being refused immediately.
+        peer.shutdown()
+        peer.server_close()
+        alone = fed_search({"query": fed_query, "federation": "auto"})
+        assert alone["totalResults"] == local_total, alone
+        assert all(
+            r["source"] == "http://127.0.0.1" for r in alone["results"]
+        ), alone
+        fed.shutdown()
+
     print(
         "selfcheck OK: catalogize -> urn:air entries (py/sh/skill/mcp) + inspect sidecar, "
         "ranking, manifest advert, explore facets, /search + /agents paging, "
-        "/inspect, bearer auth, MCP front"
+        "/inspect, bearer auth, MCP front, federation"
     )
     return 0
 
