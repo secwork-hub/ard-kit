@@ -5,4 +5,4 @@ that states the version - mcp_server reports this string over MCP, so the
 only other copy is pyproject.toml.
 """
 
-__version__ = "0.10.1"
+__version__ = "0.11.0"

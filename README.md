@@ -2,9 +2,9 @@
 
 Self-hosted [Agentic Resource Discovery (ARD)](https://agenticresourcediscovery.org/)
 for local and private resources: catalog your own scripts/tools into an
-`ai-catalog.json`, then serve it through the two surfaces the spec defines —
-a static manifest at `/.well-known/ard.json` and a dynamic
-`POST /search` endpoint. `python3 selfcheck.py` asserts the pipeline
+`ai-catalog.json`, then serve it through the surfaces the spec defines —
+a static manifest at `/.well-known/ard.json`, a dynamic `POST /search`
+endpoint and `POST /explore` facet aggregation. `python3 selfcheck.py` asserts the pipeline
 end-to-end, and `.gitlab-ci.yml` runs it plus the official conformance CLI
 (`ards-project/ard-spec`) on every push where runner quota allows.
 
@@ -28,7 +28,7 @@ spec. The original registry server code was lost in a workspace cleanup;
 | File | Role |
 |------|------|
 | `ard_kit/catalogize.py` | Scans directories for `.py`/`.sh` scripts (AST docstrings, argparse flags, shell header comments), `SKILL.md` agent skills (YAML frontmatter → `text/markdown; profile="urn:air:agent-skills"` entries) and `.mcp.json` MCP client configs (→ `application/mcp-server-card+json` per server; env values never cataloged), emits ARD entries into `ai-catalog.json` plus an `ai-catalog.inspect.json` invoke-schema sidecar. Stdlib only. |
-| `ard_kit/registry.py` | Minimal HTTP registry: serves the manifest and `POST /search` (token-overlap ranking), `POST /explore` (501 opt-out), optional `--upstreams` federation fan-out, `GET /inspect` over the sidecar, optional `--token` bearer auth. Stdlib only. |
+| `ard_kit/registry.py` | Minimal HTTP registry: serves the manifest and `POST /search` (token-overlap ranking), `POST /explore` (facet counts over the matched set), optional `--upstreams` federation fan-out, `GET /inspect` over the sidecar, optional `--token` bearer auth. Stdlib only. |
 | `ard_kit/mcp_server.py` | MCP stdio front over the same catalog: `ard_search` (ranked summaries) and `ard_inspect` (invoke command + CLI arguments) as MCP tools, so an editor mounts a command instead of being handed a URL. Stdlib only. |
 | `selfcheck.py` | End-to-end pipeline check: catalogize a temp dir, run search, assert ranking. |
 | `systemd/ard-registry.service` | Unit template for running the registry as a user service. |
@@ -57,7 +57,7 @@ the same code plus an agent-facing wrapper:
 | `skills/ard-registry` | The discover → inspect → run → discard contract (env-driven endpoint: `ARD_REGISTRY_URL`, optional `ARD_REGISTRY_TOKEN`). |
 | `/ard-catalogize` | Slash command: index a script directory into `ai-catalog.json` and re-verify live. |
 | `/ard-serve` | Slash command: serve a catalog, confirm via `/health`. |
-| `bin/ard-registry`, `bin/ard-catalogize` | Entry points added to PATH (stdlib-only, no install step). |
+| `bin/ard-registry`, `bin/ard-catalogize`, `bin/ard-mcp` | Entry points added to PATH (stdlib-only, no install step). |
 
 ```bash
 qoder plugins install ./ard-kit   # then /plugins reload
@@ -78,10 +78,15 @@ curl -s http://127.0.0.1:8390/search \
   -H 'Content-Type: application/json' \
   -d '{"query": {"text": "scan subdomains"}, "pageSize": 5}'
 
-# 4. Inspect before running (invoke command + CLI arguments)
+# 4. Explore what the catalog holds (facet counts, no ranking)
+curl -s http://127.0.0.1:8390/explore \
+  -H 'Content-Type: application/json' \
+  -d '{"resultType": {"facets": [{"field": "type"}, {"field": "tags", "limit": 5}]}}'
+
+# 5. Inspect before running (invoke command + CLI arguments)
 curl -s 'http://127.0.0.1:8390/inspect?identifier=urn:air:myhost.example.com:script:scripts:scan_subdomains'
 
-# 5. Static manifest (for crawlers / federation)
+# 6. Static manifest (for crawlers / federation)
 curl -s http://127.0.0.1:8390/.well-known/ard.json
 ```
 
@@ -90,6 +95,16 @@ monid.ai, minus the marketplace: `POST /search` finds the capability,
 `GET /inspect?identifier=<urn>` returns its invoke command and parsed
 argparse flags (404 for unknown identifiers, 501 when the sidecar is
 absent), and the run itself stays with your shell.
+
+`POST /explore` answers the other question — what the catalog *contains*.
+It returns facet counts over the whole matched set instead of ranked
+entries: ask for `resultType.facets` (per facet `limit` and `minCount`
+optional, `otherCount` reports the tail beyond `limit`), and narrow with the
+same `query.text`/`query.filter` search takes, or neither to aggregate the
+whole registry. Explore is scoped to this registry — it never federates —
+and a filter key the registry cannot honour returns 400 rather than being
+silently ignored, because over-counted buckets look identical to correct
+ones on the client side.
 
 **For clients:** the registry is stateless and nothing attaches to your
 session. `POST /search` returns ranked summaries only; pull a full invoke
