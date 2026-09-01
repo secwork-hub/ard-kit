@@ -707,7 +707,18 @@ def main() -> int:
     scan_dirs = [d if d.is_absolute() else workspace / d for d in raw_dirs]
     scan_dirs = [d for d in scan_dirs if d.is_dir()]
 
-    if not scan_dirs:
+    # Declared console entry points. A packaged repo can legitimately have no
+    # scripts/ directory and still publish three commands, so the manifest is
+    # read before the scan-dir check rather than after it.
+    manifest = workspace / "pyproject.toml"
+    project_entries: list[dict[str, Any]] = []
+    project_schemas: dict[str, Any] = {}
+    if manifest.is_file() and not manifest.is_symlink():
+        project_entries, project_schemas = catalog_project(
+            manifest, workspace, args.domain
+        )
+
+    if not scan_dirs and not project_entries:
         print(f"ERROR: no scan directories found under {workspace}", file=sys.stderr)
         return 1
 
@@ -718,6 +729,11 @@ def main() -> int:
         entries, schemas = catalog_directory(scan_dir, workspace, args.domain)
         all_entries.extend(entries)
         all_schemas.update(schemas)
+
+    # Appended, not prepended: existing catalogs keep their entry order, so a
+    # re-catalogize diff on a live station is a pure append.
+    all_entries.extend(project_entries)
+    all_schemas.update(project_schemas)
 
     # Deduplicate by identifier
     seen: set[str] = set()
