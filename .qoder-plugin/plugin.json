@@ -17,5 +17,6 @@
     "registry",
     "skills",
     "mcp"
-  ]
+  ],
+  "skills": "./skills/"
 }
