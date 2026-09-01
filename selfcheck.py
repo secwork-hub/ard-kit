@@ -397,7 +397,7 @@ def main() -> int:
         server2.shutdown()
 
         # 6. MCP front: same catalog, stdio JSON-RPC instead of HTTP
-        from mcp_server import call_tool, handle_request
+        from ard_kit.mcp_server import call_tool, handle_request
 
         init = handle_request(
             {"jsonrpc": "2.0", "id": 1, "method": "initialize",
