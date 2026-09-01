@@ -6,4 +6,4 @@ copies (pyproject.toml, .qoder-plugin/plugin.json) must agree; selfcheck
 enforces it.
 """
 
-__version__ = "0.14.0"
+__version__ = "0.15.0"
