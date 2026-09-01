@@ -379,6 +379,114 @@ def _script_entry(
     }
 
 
+# pyproject.toml fields readable without a TOML parser: tomllib is 3.11+ and
+# the supported floor is 3.10. Values are single-line basic strings, possibly
+# followed by a comment - the shape every real manifest uses for these fields.
+_TOML_KEY = re.compile(r'^\s*([A-Za-z0-9_.-]+)\s*=\s*"([^"]*)"\s*(?:#.*)?$')
+
+
+def _toml_tables(text: str) -> dict[str, dict[str, str]]:
+    """Single-line string keys grouped by table, from a subset of TOML.
+
+    ponytail: subset TOML, same posture as the frontmatter reader - skip what
+    we cannot read instead of guessing. Multi-line, literal and dotted-key
+    values are ignored; entry-point tables never use them.
+    """
+    tables: dict[str, dict[str, str]] = {}
+    current = ""
+    for line in text.split("\n"):
+        stripped = line.strip()
+        if stripped.startswith("["):
+            # tolerate a trailing comment on the header; an array-of-tables
+            # header lands in a junk table nobody looks up
+            name, sep, _ = stripped[1:].partition("]")
+            if sep:
+                current = name.strip()
+                tables.setdefault(current, {})
+                continue
+        m = _TOML_KEY.match(line)
+        if m and current:
+            tables[current][m.group(1)] = m.group(2)
+    return tables
+
+
+def catalog_project(
+    manifest: Path,
+    root: Path,
+    domain: str = "localhost",
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Catalog the console commands declared in a pyproject.toml.
+
+    [project.scripts] is what a packaged repo actually publishes: the names
+    that land on PATH and that the README tells people to run. A file scan
+    cannot see them - the module behind a command imports as `-m pkg.mod` and
+    fails when run by path - and the description, name and version are
+    already written down, so nothing has to be authored twice.
+    """
+    tables = _toml_tables(manifest.read_text(encoding="utf-8", errors="replace"))
+    commands = tables.get("project.scripts", {})
+    if not commands:
+        return [], {}
+    project = tables.get("project", {})
+    dist = project.get("name") or root.name
+    summary = _shorten(project.get("description", ""))
+    version = project.get("version", "")
+    rel = manifest.relative_to(root) if manifest.is_relative_to(root) else manifest
+
+    entries: list[dict[str, Any]] = []
+    schemas: dict[str, Any] = {}
+    for command, target in sorted(commands.items()):
+        # Resolve the entry-point module to mine argparse flags. src-layout is
+        # as common as a flat package; an unresolvable target simply means no
+        # arguments, never a failed scan.
+        module = target.partition(":")[0].replace(".", "/")
+        source = next(
+            (
+                p
+                for p in (root / f"{module}.py", root / "src" / f"{module}.py")
+                if p.is_file() and not p.is_symlink()
+            ),
+            None,
+        )
+        docstring, doc_short = _extract_docstring(source) if source else ("", "")
+        desc = summary or doc_short or f"{command} command from {dist}."
+        keywords = _extract_keywords(docstring or summary, Path(command))
+        # keep_suffix: a command named like "ard.mcp" must not lose a segment
+        identifier = _make_identifier(
+            root / command, root, domain, "cli", keep_suffix=True
+        )
+        rq = _queries(desc, keywords[:4], command)
+        entries.append({
+            "@context": "https://agenticresourcediscovery.org/context/v1",
+            "identifier": identifier,
+            "displayName": command,
+            "description": desc,
+            "type": ENTRY_TYPE,
+            # An installed command has no file of its own: point at the
+            # declaration that puts it on PATH.
+            "url": f"file://{manifest}",
+            "tags": keywords[:10],
+            "aliases": [command] if command == dist else [command, dist],
+            **({"representativeQueries": rq} if len(rq) >= 2 else {}),
+            "metadata": {
+                "keywords": ", ".join(keywords),
+                "invoke": command,
+                "path": str(rel),
+                "workspace": str(root),
+                "docstring": (docstring or project.get("description", ""))[:500],
+                "entryPoint": target,
+                "distribution": dist,
+                **({"version": version} if version else {}),
+            },
+        })
+        schemas[identifier] = {
+            "invoke": command,
+            "description": desc,
+            "arguments": _extract_argparse_args(source) if source else [],
+        }
+    return entries, schemas
+
+
 def catalog_directory(
     scan_dir: Path,
     root: Path,
