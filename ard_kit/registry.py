@@ -8,7 +8,9 @@ the ARD spec defines:
                       (also served at the predecessor paths
                       /.well-known/ai-catalog.json and /ai-catalog.json)
   - dynamic search:   POST /search   {"query": {"text": ..., "filter": {...}}}
-  - explore:          POST /explore  -> 501 (spec allows non-federating opt-out)
+  - explore:          POST /explore  {"resultType": {"facets": [{"field": ...}]}}
+                      -> facet counts over the matched set (spec 5.3.3),
+                      scoped to this registry; explore never federates
 
 Extension (monid-style discover -> inspect -> run):
 
@@ -31,8 +33,9 @@ ponytail: scorer is naive token overlap, O(n) per query — fine up to thousands
 of entries; upgrade path is an inverted index or embeddings.
 
 Usage:
-    python registry.py --catalog ai-catalog.json --host 127.0.0.1 --port 8080 \
-        --domain scripts.local --upstreams https://peer.example.com
+    python3 -m ard_kit.registry --catalog ai-catalog.json --host 127.0.0.1 \
+        --port 8080 --domain scripts.local --upstreams https://peer.example.com
+    ard-registry --catalog ai-catalog.json   # installed console script
 """
 
 from __future__ import annotations
@@ -102,6 +105,125 @@ def search_catalog(
         for s, entry in results[: max(1, min(page_size, 100))]
     ]
     return len(results), page
+
+
+def _as_int(value: Any, default: int) -> int:
+    """Client-supplied number: fall back instead of raising out of a handler."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _term_values(entry: dict[str, Any], path: str) -> list[str]:
+    """Scalar values at a dotted term path, as facet bucket labels.
+
+    Facet fields use the same syntax as filter keys (spec 5.3.1), so a path
+    may cross a list of objects (trustManifest.attestations.type). That
+    flattens rather than erroring; non-scalar leaves are skipped.
+    """
+    node: Any = entry
+    for part in path.split("."):
+        if isinstance(node, list):
+            node = [item.get(part) for item in node if isinstance(item, dict)]
+        elif isinstance(node, dict):
+            node = node.get(part)
+        else:
+            return []
+    values = node if isinstance(node, list) else [node]
+    out: list[str] = []
+    for value in values:
+        if isinstance(value, list):
+            out.extend(
+                str(v) for v in value if isinstance(v, (str, int, float, bool))
+            )
+        elif isinstance(value, (str, int, float, bool)):
+            out.append(str(value))
+    return out
+
+
+def explore_facets(
+    catalog: dict[str, Any],
+    text: str,
+    type_filter: list[str] | None,
+    facets: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Facet counts over the matched set (spec 5.3.3), not over one page.
+
+    The relevance cutoff is the same positive-overlap rule search uses; the
+    spec requires one cutoff per registry governing both.
+    """
+    qtokens = _tokens(text)
+    matched = [
+        entry
+        for entry in catalog.get("entries", [])
+        if not (type_filter and entry.get("type") not in type_filter)
+        and (not qtokens or score_entry(entry, qtokens) > 0)
+    ]
+    computed: dict[str, Any] = {}
+    for facet in facets:
+        field = facet.get("field")
+        if not isinstance(field, str) or not field:
+            continue
+        limit = max(0, _as_int(facet.get("limit"), 20))
+        min_count = _as_int(facet.get("minCount"), 0)
+        counts: dict[str, int] = {}
+        for entry in matched:
+            # set(): a value repeated inside one entry counts that entry once
+            for value in set(_term_values(entry, field)):
+                counts[value] = counts.get(value, 0) + 1
+        # count desc, then value: equal counts must not reshuffle per request
+        ranked = sorted(
+            ((v, c) for v, c in counts.items() if c >= min_count),
+            key=lambda pair: (-pair[1], pair[0]),
+        )
+        head, tail = ranked[:limit], ranked[limit:]
+        computed[field] = {"buckets": [{"value": v, "count": c} for v, c in head]}
+        if tail:
+            computed[field]["otherCount"] = sum(c for _, c in tail)
+    return computed
+
+
+def explore_response(
+    catalog_path: Path, req: Any
+) -> tuple[int, dict[str, Any]]:
+    """POST /explore (spec 5.3.3). Returns (status, body) for the handler."""
+    if not isinstance(req, dict):
+        return 400, {"error": "invalid JSON body"}
+    query = req.get("query") or {}
+    if not isinstance(query, dict):
+        return 400, {"error": "query must be an object"}
+    # Spec: text and filter are both optional for explore - absent means
+    # aggregate the whole registry.
+    text = str(query.get("text", "")).strip()
+    filt = query.get("filter") or {}
+    if not isinstance(filt, dict):
+        return 400, {"error": "query.filter must be an object"}
+    unsupported = sorted(k for k in filt if k != "type")
+    if unsupported:
+        # Ignoring a filter we cannot honour would inflate every bucket and
+        # the client could not tell. Refuse instead.
+        return 400, {
+            "error": "unsupported filter keys: " + ", ".join(unsupported)
+        }
+    type_filter = filt.get("type")
+    if isinstance(type_filter, str):
+        type_filter = [type_filter]
+    elif not isinstance(type_filter, list):
+        type_filter = None
+    result_type = req.get("resultType")
+    facets = result_type.get("facets") if isinstance(result_type, dict) else None
+    if not isinstance(facets, list) or not facets:
+        return 400, {"error": "resultType.facets is required"}
+    try:
+        catalog = load_catalog(catalog_path)
+    except (OSError, ValueError) as exc:
+        return 500, {"error": f"catalog unreadable: {exc}"}
+    computed = explore_facets(
+        catalog, text, type_filter, [f for f in facets if isinstance(f, dict)]
+    )
+    # Explore does not federate (spec 5.3.3): no upstream merge, no referrals.
+    return 200, {"resultType": "facets", "facets": computed}
 
 
 def federated_search(
@@ -255,8 +377,10 @@ def make_handler(
             if not self._authorized():
                 return
             if self.path == "/explore":
-                # Spec: registries MAY decline explore; 501 says so.
-                self._send(501, {"error": "explore not implemented"})
+                code, payload = explore_response(
+                    catalog_path, self._read_request()
+                )
+                self._send(code, payload)
                 return
             if self.path != "/search":
                 self._send(404, {"error": "not found"})

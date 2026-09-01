@@ -10,9 +10,9 @@ Output: ai-catalog.json (the ARD static manifest format) in the current
 directory, or wherever --output points.
 
 Usage:
-    python catalogize.py
-    python catalogize.py --dir /path/to/scripts
-    python catalogize.py --dir scripts --dir tools --host example.com
+    python3 -m ard_kit.catalogize
+    python3 -m ard_kit.catalogize --dir /path/to/scripts
+    ard-catalogize --dir scripts --dir tools --host example.com   # installed
 
 Stdlib only. See README.md for how this plugs into the ARD spec:
 https://agenticresourcediscovery.org/

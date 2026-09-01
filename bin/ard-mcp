@@ -1,0 +1,4 @@
+#!/bin/sh
+# Plugin entry point. PYTHONPATH keeps -m working from any cwd.
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+exec env PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" python3 -m ard_kit.mcp_server "$@"

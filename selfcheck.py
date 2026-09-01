@@ -7,12 +7,34 @@ Run: python3 selfcheck.py  (exits non-zero on any failure)
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).parent
+
+
+def check_versions() -> str:
+    """ard_kit/__init__.py is the one version source; the rest must agree.
+
+    The package move shipped with no __init__.py at all, and the release after
+    it shipped three files each stating their own version. This is that guard.
+    tomllib is 3.11+ and requires-python is >=3.10, so: regex, no dependency.
+    """
+    sys.path.insert(0, str(HERE))
+    from ard_kit import __version__
+
+    stated = {
+        "pyproject.toml": r'(?m)^version\s*=\s*"([^"]+)"',
+        ".qoder-plugin/plugin.json": r'"version"\s*:\s*"([^"]+)"',
+    }
+    for rel, pattern in stated.items():
+        found = re.search(pattern, (HERE / rel).read_text(encoding="utf-8"))
+        assert found, f"no version found in {rel}"
+        assert found.group(1) == __version__, (rel, found.group(1), __version__)
+    return __version__
 
 SAMPLES = {
     "scan_subdomains.py": (
@@ -107,6 +129,7 @@ SAMPLES = {
 
 
 def main() -> int:
+    check_versions()
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         scripts = root / "scripts"
@@ -244,6 +267,23 @@ def main() -> int:
         poisoned = {"entries": [{**scan_entry, "score": 999}]}
         _, phits = search_catalog(poisoned, "enumerate subdomains", None, 5)
         assert phits[0]["score"] <= 100, phits[0]
+
+        # Scores are normalized by total field weight before the 0-100 band.
+        # Before that, any decent hit clamped to 100 and the ranking was a
+        # plateau, so guard both halves: no saturation, order preserved.
+        _, shits = search_catalog(catalog, "enumerate subdomains", None, 5)
+        assert shits[0]["score"] < 100, shits[0]["score"]
+        strong = {
+            "displayName": "alpha beta", "description": "alpha beta",
+            "aliases": ["alpha beta"], "tags": ["alpha", "beta"],
+            "representativeQueries": ["alpha beta"],
+        }
+        weak = {"displayName": "alpha", "description": "gamma delta"}
+        _, ohits = search_catalog(
+            {"entries": [weak, strong]}, "alpha beta", None, 5
+        )
+        assert [h["displayName"] for h in ohits] == ["alpha beta", "alpha"], ohits
+        assert ohits[0]["score"] > ohits[1]["score"], ohits
         _, hits = search_catalog(
             catalog, "product prices",
             ["application/vnd.ard-kit.script+json"], 5,
@@ -287,15 +327,53 @@ def main() -> int:
         assert advert["type"] == "application/ai-registry+json", advert
         assert advert["identifier"] == "urn:air:localhost:registry:ard-kit"
 
-        req = urllib.request.Request(
-            base + "/explore", data=b"{}",
-            headers={"Content-Type": "application/json"},
+        def explore(payload: dict, raw: bytes | None = None) -> dict:
+            body = raw if raw is not None else json.dumps(payload).encode()
+            req = urllib.request.Request(
+                base + "/explore", data=body,
+                headers={"Content-Type": "application/json"},
+            )
+            return json.loads(urllib.request.urlopen(req).read())
+
+        # no text and no filter: the aggregation covers the whole registry
+        total_entries = len(catalog["entries"])
+        allf = explore({"resultType": {"facets": [{"field": "type"}]}})
+        assert allf["resultType"] == "facets", allf
+        types = {b["value"]: b["count"] for b in allf["facets"]["type"]["buckets"]}
+        assert sum(types.values()) == total_entries, types
+        # text narrows the matched set using the cutoff search uses
+        narrow = explore({
+            "query": {"text": "enumerate subdomains"},
+            "resultType": {"facets": [{"field": "type"}]},
+        })
+        matched = sum(
+            b["count"] for b in narrow["facets"]["type"]["buckets"]
         )
-        try:
-            urllib.request.urlopen(req)
-            raise AssertionError("explore should return 501")
-        except urllib.error.HTTPError as e:
-            assert e.code == 501, e.code
+        assert 1 <= matched < total_entries, narrow
+        # limit spills the tail into otherCount; multi-value fields bucket
+        # per value and dotted term paths resolve
+        clipped = explore({"resultType": {"facets": [
+            {"field": "type", "limit": 1},
+            {"field": "tags"},
+            {"field": "metadata.invoke", "limit": 2},
+        ]}})
+        assert len(clipped["facets"]["type"]["buckets"]) == 1, clipped
+        assert clipped["facets"]["type"]["otherCount"] >= 1, clipped
+        assert clipped["facets"]["tags"]["buckets"], clipped
+        assert clipped["facets"]["metadata.invoke"]["otherCount"] >= 1, clipped
+        # a filter key the registry cannot honour is refused, not ignored:
+        # silently over-counted facets are invisible to the client
+        for payload, raw in (
+            ({"query": {"filter": {"tags": ["scan"]}},
+              "resultType": {"facets": [{"field": "type"}]}}, None),
+            ({}, None),
+            (None, b"not json"),
+        ):
+            try:
+                explore(payload, raw)
+                raise AssertionError(f"explore should 400: {payload} {raw}")
+            except urllib.error.HTTPError as e:
+                assert e.code == 400, (payload, raw, e.code)
 
         req = urllib.request.Request(
             base + "/search",
@@ -437,7 +515,7 @@ def main() -> int:
 
     print(
         "selfcheck OK: catalogize -> urn:air entries (py/sh/skill/mcp) + inspect sidecar, "
-        "ranking, manifest advert, explore 501, /inspect, bearer auth, MCP front"
+        "ranking, manifest advert, explore facets, /inspect, bearer auth, MCP front"
     )
     return 0
 
