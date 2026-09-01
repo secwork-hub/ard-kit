@@ -917,22 +917,23 @@ def main() -> int:
         ), alone
         fed.shutdown()
 
-        # 8. package.json contract, pre-registered (xfail until implemented).
-        # The fragile branch of the next increment: "bin": "./cli.js" (string
-        # form) must take the command name from package `name` — the shape
-        # easy to miss and ship as a nameless entry. The catalogizer does not
-        # read package.json yet, so the probe below is expected red, and red
-        # specifically on the identifier: a non-zero run or a malformed
-        # catalog is a real failure even now. When the increment lands the
-        # section goes green, the final assert fires, and the increment MR
-        # must replace this xfail with positive asserts. Out of scope by
-        # contract: scripts (npm tasks, not console commands) and
-        # workspaces/monorepos; parsing is stdlib json.loads — a TOML/YAML
-        # -style subset parser for JSON is scope creep, not a port.
+        # 8. package.json bin support. npm semantics, verified against the
+        # live npm CLI: string bin commands the package itself - the name
+        # comes from package `name` with the @scope/ prefix stripped before
+        # any path joining; object bin maps keys to commands verbatim.
+        # arguments stay empty (JS has no argparse to mine); declared-but-
+        # missing bin files are declared, not validated (no cli.js exists
+        # in these fixtures on purpose). Out of scope by contract: scripts
+        # (npm tasks) and workspaces/monorepos; parsing is stdlib
+        # json.loads. Scoped asserts are full-string equality: the
+        # conformance URN regex admits `_`/`:` in the middle segment, so a
+        # scope-mangled identifier passes every external check - this
+        # assert is the only guard in the system.
         pkgws = root / "pkgws"
         (pkgws / "scripts").mkdir(parents=True)
         (pkgws / "package.json").write_text(
-            '{"name": "my-tool", "version": "1.0.0", "bin": "./cli.js"}\n',
+            '{"name": "my-tool", "version": "2.1.0", '
+            '"description": "demo tool", "bin": "./cli.js"}\n',
             encoding="utf-8",
         )
         pkg_out = root / "pkg-catalog.json"
@@ -944,28 +945,69 @@ def main() -> int:
         assert r.returncode == 0, f"catalogize failed: {r.stderr}"
         pkg_catalog = json.loads(pkg_out.read_text(encoding="utf-8"))
         assert set(pkg_catalog) == {"specVersion", "host", "entries"}, pkg_catalog
-        pkg_hit = next(
-            (e for e in pkg_catalog["entries"] if "my-tool" in e["identifier"]),
-            None,
+        pkg_entries = pkg_catalog["entries"]
+        assert len(pkg_entries) == 1, pkg_entries
+        entry = pkg_entries[0]
+        assert entry["identifier"] == "urn:air:localhost:cli:my-tool", (
+            entry["identifier"]
         )
-        try:
-            assert pkg_hit is not None, (
-                "string-bin unimplemented: no identifier carries the command "
-                "name from package `name`"
-            )
-        except AssertionError:
-            pass  # expected red until the package.json increment lands
-        else:
-            raise AssertionError(
-                "package.json string-bin resolves now — the increment MR must "
-                "replace this section's xfail with positive asserts"
-            )
+        assert entry["displayName"] == "my-tool"
+        assert entry["description"] == "demo tool"
+        assert entry["metadata"]["invoke"] == "my-tool"
+        assert entry["metadata"]["distribution"] == "my-tool"
+        assert entry["metadata"]["version"] == "2.1.0"
+        pkg_schemas = json.loads(
+            (root / "pkg-catalog.inspect.json").read_text(encoding="utf-8")
+        )
+        assert pkg_schemas[entry["identifier"]]["arguments"] == [], pkg_schemas
+
+        # scoped string bin: the scope is stripped in the extraction code,
+        # before the identifier path is ever joined
+        scope_ws = root / "pkgws-scoped"
+        (scope_ws / "scripts").mkdir(parents=True)
+        (scope_ws / "package.json").write_text(
+            '{"name": "@org/tool", "bin": "./cli.js"}\n', encoding="utf-8"
+        )
+        scope_out = root / "pkg-scope-catalog.json"
+        r = subprocess.run(
+            [sys.executable, str(HERE / "ard_kit" / "catalogize.py"),
+             "--output", str(scope_out)],
+            cwd=scope_ws, capture_output=True, text=True,
+        )
+        assert r.returncode == 0, f"catalogize failed: {r.stderr}"
+        scope_entries = json.loads(scope_out.read_text(encoding="utf-8"))["entries"]
+        assert len(scope_entries) == 1, scope_entries
+        assert scope_entries[0]["identifier"] == "urn:air:localhost:cli:tool", (
+            scope_entries[0]["identifier"]
+        )
+        assert scope_entries[0]["displayName"] == "tool"
+
+        # object bin: keys are the command names verbatim
+        obj_ws = root / "pkgws-obj"
+        (obj_ws / "scripts").mkdir(parents=True)
+        (obj_ws / "package.json").write_text(
+            '{"name": "multi", "bin": {"alpha": "./a.js", "beta": "./b.js"}}\n',
+            encoding="utf-8",
+        )
+        obj_out = root / "pkg-obj-catalog.json"
+        r = subprocess.run(
+            [sys.executable, str(HERE / "ard_kit" / "catalogize.py"),
+             "--output", str(obj_out)],
+            cwd=obj_ws, capture_output=True, text=True,
+        )
+        assert r.returncode == 0, f"catalogize failed: {r.stderr}"
+        obj_entries = json.loads(obj_out.read_text(encoding="utf-8"))["entries"]
+        assert [e["identifier"] for e in obj_entries] == [
+            "urn:air:localhost:cli:alpha",
+            "urn:air:localhost:cli:beta",
+        ], obj_entries
+        assert [e["metadata"]["invoke"] for e in obj_entries] == ["alpha", "beta"]
 
     print(
         "selfcheck OK: catalogize -> urn:air entries (py/sh/skill/mcp) + inspect sidecar, "
         "ranking, manifest advert, explore facets, /search + /agents paging, "
         "/inspect, bearer auth, MCP front, federation, declared entry points, "
-        "package.json string-bin contract (xfail, pre-registered)"
+        "package.json bin support (string, scoped, object)"
     )
     return 0
 

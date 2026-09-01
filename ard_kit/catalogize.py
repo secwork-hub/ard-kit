@@ -487,6 +487,95 @@ def catalog_project(
     return entries, schemas
 
 
+def _package_json_entries(
+    manifest: Path,
+    root: Path,
+    domain: str = "localhost",
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Catalog the console commands declared in a package.json bin field.
+
+    npm semantics, verified against the live npm CLI: bin as a string
+    commands the package itself - the command name comes from package
+    ``name`` with the ``@scope/`` prefix stripped; as an object, keys are
+    the command names verbatim. arguments stay empty: a JS CLI has no
+    argparse to mine, and pulling flags out of commander/yargs is the same
+    scope creep as a subset JSON parser. Declared-but-missing bin files are
+    declared, not validated - that is the publisher's problem.
+    """
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8", errors="replace"))
+    except ValueError:
+        return [], {}
+    if not isinstance(data, dict):
+        return [], {}
+    name = data.get("name")
+    dist = name if isinstance(name, str) and name else root.name
+    description = data.get("description", "")
+    if not isinstance(description, str):
+        description = ""
+    summary = _shorten(description)
+    version = data.get("version", "")
+    if not isinstance(version, str):
+        version = ""
+    bin_field = data.get("bin")
+    if isinstance(bin_field, str) and bin_field:
+        # Scope resolution happens here, before any path joining: the
+        # command arrives at _make_identifier already unscoped, never
+        # cleaned by the slug regex after the fact.
+        commands = [(dist.rsplit("/", 1)[-1], bin_field)]
+    elif isinstance(bin_field, dict):
+        commands = [
+            (k, v)
+            for k, v in bin_field.items()
+            if isinstance(k, str) and k and isinstance(v, str) and v
+        ]
+    else:
+        return [], {}
+    rel = manifest.relative_to(root) if manifest.is_relative_to(root) else manifest
+
+    entries: list[dict[str, Any]] = []
+    schemas: dict[str, Any] = {}
+    for command, target in commands:
+        desc = summary or f"{command} command from {dist}."
+        keywords = _extract_keywords(summary, Path(command))
+        # keep_suffix: a command named like "my.tool" must not lose a segment
+        identifier = _make_identifier(
+            root / command, root, domain, "cli", keep_suffix=True
+        )
+        rq = _queries(desc, keywords[:4], command)
+        entries.append({
+            "@context": "https://agenticresourcediscovery.org/context/v1",
+            "identifier": identifier,
+            "displayName": command,
+            "description": desc,
+            "type": ENTRY_TYPE,
+            # An installed command has no file of its own: point at the
+            # declaration that puts it on PATH.
+            "url": f"file://{manifest}",
+            "tags": keywords[:10],
+            "aliases": [command] if command == dist else [command, dist],
+            **({"representativeQueries": rq} if len(rq) >= 2 else {}),
+            "metadata": {
+                "keywords": ", ".join(keywords),
+                "invoke": command,
+                "path": str(rel),
+                "workspace": str(root),
+                "docstring": description[:500],
+                "entryPoint": target,
+                "distribution": dist,
+                **({"version": version} if version else {}),
+            },
+        })
+        schemas[identifier] = {
+            "invoke": command,
+            "description": desc,
+            # No argparse to mine in JS; an empty argument list is a legal
+            # schema (same shape as an unresolvable pyproject entry point).
+            "arguments": [],
+        }
+    return entries, schemas
+
+
 def catalog_directory(
     scan_dir: Path,
     root: Path,
@@ -713,9 +802,16 @@ def main() -> int:
     manifest = workspace / "pyproject.toml"
     project_entries: list[dict[str, Any]] = []
     project_schemas: dict[str, Any] = {}
+    pkg_manifest = workspace / "package.json"
     if manifest.is_file() and not manifest.is_symlink():
         project_entries, project_schemas = catalog_project(
             manifest, workspace, args.domain
+        )
+    elif pkg_manifest.is_file() and not pkg_manifest.is_symlink():
+        # JS twin of the pyproject manifest, same posture: read before the
+        # scan-dir check. pyproject wins when a workspace ships both.
+        project_entries, project_schemas = _package_json_entries(
+            pkg_manifest, workspace, args.domain
         )
 
     if not scan_dirs and not project_entries:
