@@ -10,15 +10,17 @@ Wire format is the MCP stdio transport: newline-delimited JSON-RPC 2.0,
 one request object per line in, one response object per line out.
 
     {"mcpServers": {"ard": {"command": "python3",
-                            "args": ["mcp_server.py",
-                                     "--catalog", "ai-catalog.json"]}}}
+                            "args": ["-m", "ard_kit.mcp_server",
+                                     "--catalog", "ai-catalog.json"],
+                            "cwd": "/path/to/ard-kit"}}}
 
 ponytail: no HTTP client, no SDK, no session state — search_catalog() and
 the inspect sidecar already are the implementation; this file is only the
 wire adapter over them.
 
 Usage:
-    python3 mcp_server.py --catalog ai-catalog.json
+    python3 -m ard_kit.mcp_server --catalog ai-catalog.json
+    ard-mcp --catalog ai-catalog.json   # installed, no cwd to keep in sync
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ import sys
 from pathlib import Path
 from typing import Any, TextIO
 
+from ard_kit import __version__
 from ard_kit.registry import load_catalog, search_catalog
 
 PROTOCOL_VERSION = "2025-06-18"
@@ -172,7 +175,7 @@ def handle_request(
             # and both sides only use the subset below anyway.
             "protocolVersion": asked if isinstance(asked, str) else PROTOCOL_VERSION,
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "ard-kit", "version": "0.9.4"},
+            "serverInfo": {"name": "ard-kit", "version": __version__},
         }
     elif method == "tools/list":
         result = {"tools": TOOLS}
