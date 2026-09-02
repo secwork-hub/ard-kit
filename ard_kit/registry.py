@@ -435,7 +435,7 @@ def list_agents(
     page_size: int,
     offset: int = 0,
 ) -> tuple[int, list[dict[str, Any]]]:
-    """Deterministic listing: filtered, ordered by a field, offset window."""
+    """Deterministic listing: filtered, totally ordered, offset window."""
     field, reverse = parse_order_by(order_by)
     rows = []
     for entry in catalog.get("entries", []):
@@ -449,9 +449,18 @@ def list_agents(
             if not any(n.lower() in name for n in names):
                 continue
         rows.append(entry)
-    # Ordered by a field rather than catalog order: a re-catalogized file
-    # keeps the same page boundaries as long as the entries themselves do.
-    rows.sort(key=lambda e: str(e.get(field, "")), reverse=reverse)
+    # Ordered by (field, identifier) rather than catalog order. displayName
+    # repeats across directories, and a tie left to catalog order moves when
+    # the catalog is regenerated: a tie group cut by a page boundary then
+    # hands the walking client one row twice and another never. Identifiers
+    # are unique per catalog (catalogize dedupes on them), so this is a total
+    # order and page boundaries hold as long as the entries themselves do.
+    # The cursor still addresses an offset rather than a snapshot: entries
+    # added or removed mid-walk shift the rows behind it either way.
+    rows.sort(
+        key=lambda e: (str(e.get(field, "")), str(e.get("identifier", ""))),
+        reverse=reverse,
+    )
     window = rows[offset : offset + max(1, min(page_size, 100))]
     page = [
         # representativeQueries index an entry, they do not present it.

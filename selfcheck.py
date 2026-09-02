@@ -771,6 +771,40 @@ def main() -> int:
             query = "?pageSize=2&pageToken=" + q(cursor)
         assert lpages >= 2, lpages
         assert listed == ids_sorted, listed
+        # a displayName shared by two scripts is a tie, and a tie left to
+        # catalog order moves when the catalog is regenerated: with the tie
+        # group cut by a page boundary, the walking client is handed one row
+        # twice and another never. pageSize 1 cuts every boundary there is.
+        original_catalog = out.read_text(encoding="utf-8")
+        tied = json.loads(original_catalog)
+        for suffix in ("_twin_a", "_twin_b"):
+            twin = dict(tied["entries"][0])
+            twin["identifier"] = twin["identifier"] + suffix
+            twin["displayName"] = "twin"
+            tied["entries"].append(twin)
+        tied_ids = sorted(e["identifier"] for e in tied["entries"])
+        out.write_text(json.dumps(tied), encoding="utf-8")
+        try:
+            walked_tied, tpages = [], 0
+            tquery = "?pageSize=1&orderBy=displayName"
+            while True:
+                tpages += 1
+                assert tpages < 60, "tie walk did not terminate"
+                body = agents(tquery)
+                walked_tied.extend(r["identifier"] for r in body["results"])
+                # regenerated between pages: same entries, tied pair in the
+                # other file order
+                tied["entries"].reverse()
+                out.write_text(json.dumps(tied), encoding="utf-8")
+                cursor = body.get("pageToken")
+                if cursor is None:
+                    break
+                tquery = (
+                    "?pageSize=1&orderBy=displayName&pageToken=" + q(cursor)
+                )
+        finally:
+            out.write_text(original_catalog, encoding="utf-8")
+        assert sorted(walked_tied) == tied_ids, walked_tied
         # DESC flips the order; a cursor belongs to the listing that made it
         desc = agents("?pageSize=2&orderBy=" + q("displayName DESC"))
         assert [r["displayName"] for r in desc["results"]] == sorted(

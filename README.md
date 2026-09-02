@@ -153,8 +153,13 @@ is not stable between requests. A `pageSize` outside 1–100 and an unknown
 `federation` mode are 400s as well, not silent clamps.
 
 `GET /agents` is the deterministic half of the same catalog (spec 5.3.4):
-no relevance, no federation, stable order. It takes `filter`, `orderBy`,
-`pageSize` (1–100, default 20) and the same `pageToken` cursor. The filter
+no relevance, no federation, stable order. Rows are ordered by the `orderBy`
+field with `identifier` as the tiebreak: a `displayName` shared by several
+scripts would otherwise fall back to catalog order and move a page boundary
+the next time the catalog is regenerated. It takes `filter`, `orderBy`,
+`pageSize` (1–100, default 20) and the same `pageToken` cursor, which
+addresses an offset rather than a snapshot — entries added or removed
+mid-walk still shift the rows behind it. The filter
 grammar is the Appendix A subset this catalog can honour — `field=value`
 clauses joined by `AND`, comma-separated values inside one field meaning
 OR — over `displayName` (case-insensitive) and `type`. `publisherId`,
