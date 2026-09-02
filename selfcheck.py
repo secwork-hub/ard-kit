@@ -976,7 +976,17 @@ def main() -> int:
                 "type": "application/vnd.ard-kit.script+json",
                 "url": "http://peer.local/scripts/scan_ports.py",
                 "representativeQueries": ["scan ports", "open ports"],
-            }]}),
+            }] + [{
+                # the deep-peer fixture: two rows behind one page. Its tokens
+                # share nothing with "scan ports", so the shallow asserts
+                # above keep seeing exactly one peer row.
+                "identifier": f"urn:air:peer.local:script:scripts:widget{i}",
+                "displayName": f"widget{i}",
+                "description": "Audit a widget inventory.",
+                "type": "application/vnd.ard-kit.script+json",
+                "url": f"http://peer.local/scripts/widget{i}.py",
+                "representativeQueries": ["widget audit"],
+            } for i in (1, 2)]}),
             encoding="utf-8",
         )
         peer = ThreadingHTTPServer(
@@ -1021,16 +1031,32 @@ def main() -> int:
         peer_rows = [r for r in merged["results"] if r["source"] == peer_base]
         assert len(peer_rows) == 1, merged
         assert peer_rows[0]["identifier"].endswith("scan_ports"), peer_rows
-        # totalResults counts the peer rows that actually came back, not what
-        # the peer holds: a peer page caps at pageSize, so the number is a
-        # floor for the union. Merged pages carry no cursor at all, because
-        # peer ordering is not stable enough to page through.
+        # totalResults counts what each peer says it holds for the query, not
+        # the rows its page returned - the two are different units. Here the
+        # peer has exactly one match, so its page and its corpus agree and
+        # there is no remainder to refer on. Merged pages carry no cursor at
+        # all, because peer ordering is not stable enough to page through.
         assert merged["totalResults"] == local_total + len(peer_rows), merged
         assert "pageToken" not in merged, merged
+        assert "referrals" not in merged, merged
         clipped = fed_search({"query": fed_query, "pageSize": 1})
         assert len(clipped["results"]) == 1, clipped
         assert clipped["totalResults"] >= 2, clipped
         assert "pageToken" not in clipped, clipped
+        # the deep peer: two matches behind a one-row page. A pageSize below
+        # the peer's match count is the whole point - a page wide enough to
+        # swallow the corpus proves nothing about the total. The local
+        # baseline is measured, not assumed, so this fixture can grow.
+        deep_q = {"text": "widget audit"}
+        deep_local = fed_search({"query": deep_q, "federation": "none"})
+        deep = fed_search({"query": deep_q, "pageSize": 1})
+        assert len(deep["results"]) == 1, deep
+        assert deep["totalResults"] == deep_local["totalResults"] + 2, deep
+        # the rows this page could not fetch get an address, not silence
+        assert [r["url"] for r in deep["referrals"]] == [
+            peer_base + "/search"
+        ], deep
+        assert "pageToken" not in deep, deep
         # referrals: the peer is handed over instead of queried, and the
         # answer stays local
         referred = fed_search({"query": fed_query, "federation": "referrals"})
