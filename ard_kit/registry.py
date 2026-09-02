@@ -30,7 +30,11 @@ request, so re-running catalogize.py is picked up without a restart.
 
 Federation (--upstreams): with `federation != "none"` in the request, the
 query fans out to upstream ARD registries and merges their results
-(fail-soft per upstream). The manifest also advertises this registry itself
+(fail-soft per upstream). totalResults counts each peer's own total for the
+query rather than the rows its page returned, and a peer that still holds
+rows past that page comes back as a referral, because a merged page carries
+no cursor.
+The manifest also advertises this registry itself
 as an application/ai-registry+json entry so peers can discover its search URL.
 
 
@@ -292,9 +296,17 @@ def federated_search(
     text: str,
     type_filter: list[str] | None,
     page_size: int,
-) -> list[dict[str, Any]]:
-    """Fan the query out to peer registries; fail-soft per upstream."""
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Fan the query out to peer registries; fail-soft per upstream.
+
+    Returns (rows, peers). A peer answers with at most pageSize rows plus its
+    own totalResults for the whole query: the rows are a page, the total is a
+    corpus count, and the two must not be added into one number. Each peers
+    entry is {base, returned, total}, so the caller can report a union total
+    and see which peers still hold rows this page never fetched.
+    """
     merged: list[dict[str, Any]] = []
+    peers: list[dict[str, Any]] = []
     query = {"text": text}
     if type_filter:
         query["filter"] = {"type": type_filter}
@@ -311,6 +323,7 @@ def federated_search(
                 payload = json.loads(resp.read().decode("utf-8"))
             if not isinstance(payload, dict):
                 continue
+            returned = 0
             for result in payload.get("results") or []:
                 if not isinstance(result, dict):
                     continue
@@ -320,9 +333,23 @@ def federated_search(
                 except (TypeError, ValueError):
                     s = 0
                 merged.append({**result, "score": s, "source": base.rstrip("/")})
+                returned += 1
+            # Never trust a peer's total either. A bool (checked first - it is
+            # an int subclass), a float, a string, a negative, or a count
+            # below the rows it just sent is a broken peer, and the rows in
+            # hand are the only number left to stand behind.
+            raw = payload.get("totalResults")
+            claimed = 0 if isinstance(raw, bool) else raw
+            if not isinstance(claimed, int) or claimed < 0:
+                claimed = 0
+            peers.append({
+                "base": base.rstrip("/"),
+                "returned": returned,
+                "total": max(claimed, returned),
+            })
         except (urllib.error.URLError, OSError, ValueError):
             continue
-    return merged
+    return merged, peers
 
 
 def registry_entry(domain: str, public_url: str) -> dict[str, Any]:
@@ -665,6 +692,7 @@ def make_handler(
                 result["source"] = public_url.rstrip("/")
             referrals: list[dict[str, Any]] = []
             remote: list[dict[str, Any]] = []
+            peer_total = 0
             if upstreams and mode != "none":
                 if mode == "referrals":
                     # Spec mode: hand the client the peers instead of merging.
@@ -676,15 +704,34 @@ def make_handler(
                         for u in upstreams
                     ]
                 else:
-                    remote = federated_search(
+                    remote, peers = federated_search(
                         upstreams, text, type_filter, page_size
                     )
                     results.extend(remote)
+                    # A peer page is capped at pageSize; the peer's own total
+                    # is the corpus behind it. Adding the rows we fetched
+                    # made the union total collapse to the truth only when
+                    # every peer happened to be shallower than one page.
+                    peer_total = sum(p["total"] for p in peers)
+                    # Whatever a peer holds past this page is unreachable
+                    # here - a merged page carries no cursor - so hand back
+                    # the peers that still have rows and let the client walk
+                    # them at the source. An unreachable count with no
+                    # address would be a bigger lie than the undercount.
+                    referrals = [
+                        registry_entry(
+                            urllib.parse.urlparse(p["base"]).hostname
+                            or domain,
+                            p["base"],
+                        )
+                        for p in peers
+                        if p["total"] > p["returned"]
+                    ]
             results.sort(key=lambda r: r.get("score", 0), reverse=True)
             response: dict[str, Any] = {
                 "query": {"text": text},
                 "results": results[:page_size],
-                "totalResults": total + len(remote),
+                "totalResults": total + peer_total,
             }
             if type_filter is not None:
                 # Echo the filter the page was computed under: a client that

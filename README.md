@@ -200,7 +200,11 @@ A token that is set but empty is rejected at startup (fail closed).
 Federate with peer registries — with `"federation": "auto"` (default) queries
 fan out to `--upstreams` and results merge (every result names its `source`
 registry and carries a clamped score); `"federation": "referrals"` returns the peers in
-a `referrals` array instead; `"federation": "none"` stays local:
+a `referrals` array instead; `"federation": "none"` stays local. Under `auto`,
+`totalResults` counts each peer's own total for the query rather than the rows
+its page happened to return, and a peer still holding rows beyond that page
+comes back as a `referrals` entry — a merged page has no cursor, so the
+remainder gets an address instead of only a number:
 
 ```bash
 python3 -m ard_kit.registry --catalog ai-catalog.json --port 8390 \
