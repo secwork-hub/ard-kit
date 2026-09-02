@@ -897,6 +897,23 @@ def main() -> int:
         project_entries, project_schemas = catalog_project(
             manifest, workspace, args.domain
         )
+        if pkg_manifest.is_file() and not pkg_manifest.is_symlink():
+            # Issue #3, second tail: the elif below means pyproject wins on
+            # a hybrid workspace - the right call - but a package.json with
+            # a bin field would lose its commands with no output anywhere.
+            try:
+                pkg_data = json.loads(
+                    pkg_manifest.read_text(encoding="utf-8", errors="replace")
+                )
+            except (OSError, ValueError):
+                pkg_data = None
+            bin_field = pkg_data.get("bin") if isinstance(pkg_data, dict) else None
+            if bin_field:
+                print(
+                    f"ard-catalogize: {pkg_manifest}: bin ignored, "
+                    f"pyproject.toml commands win",
+                    file=sys.stderr,
+                )
     elif pkg_manifest.is_file() and not pkg_manifest.is_symlink():
         # JS twin of the pyproject manifest, same posture: read before the
         # scan-dir check. pyproject wins when a workspace ships both.

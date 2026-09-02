@@ -1187,6 +1187,40 @@ def main() -> int:
             "./x.js", "./b.js", "./n.js", "./cli.js",
         ], keyed
 
+        # Hybrid workspace: the elif makes pyproject win, and a package.json
+        # carrying a real bin field loses its commands - issue #3, second
+        # tail - which must cost one line on stderr, not silence.
+        hyb_ws = root / "hybws"
+        hyb_ws.mkdir()
+        (hyb_ws / "pyproject.toml").write_text(
+            "[project.scripts]\nhybtool = \"hyb:main\"\n", encoding="utf-8"
+        )
+        (hyb_ws / "package.json").write_text(
+            '{"name": "hyb", "bin": {"js-tool": "./j.js"}}\n',
+            encoding="utf-8",
+        )
+        hyb_out = root / "hyb-catalog.json"
+        rh = subprocess.run(
+            [sys.executable, str(HERE / "ard_kit" / "catalogize.py"),
+             "--output", str(hyb_out)],
+            cwd=hyb_ws, capture_output=True, text=True,
+        )
+        assert rh.returncode == 0, f"catalogize failed: {rh.stderr}"
+        hyb = json.loads(hyb_out.read_text(encoding="utf-8"))["entries"]
+        assert [e["identifier"] for e in hyb] == [
+            "urn:air:localhost:cli:hybtool"
+        ], hyb
+        assert "bin ignored" in rh.stderr, rh.stderr
+        # a bin-less package.json next to pyproject.toml stays silent: the
+        # stderr-empty-on-a-healthy-tree property holds.
+        (hyb_ws / "package.json").write_text('{"name": "hyb"}\n', encoding="utf-8")
+        rh2 = subprocess.run(
+            [sys.executable, str(HERE / "ard_kit" / "catalogize.py"),
+             "--output", str(hyb_out)],
+            cwd=hyb_ws, capture_output=True, text=True,
+        )
+        assert rh2.returncode == 0 and "bin ignored" not in rh2.stderr, rh2.stderr
+
     print(
         "selfcheck OK: catalogize -> urn:air entries (py/sh/skill/mcp) + inspect sidecar, "
         "ranking, manifest advert, explore facets, /search + /agents paging, "
