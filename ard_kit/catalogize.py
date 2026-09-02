@@ -290,6 +290,23 @@ def _should_skip(filepath: Path) -> bool:
     return False
 
 
+def _declared_segment(name: str) -> str:
+    """Reduce a publisher-declared name to the one segment it actually is.
+
+    The npm .bin/ rule from MR !20, lifted out of the package.json lane
+    because it was never a package.json rule: every lane joins a declared
+    name onto a path before _make_identifier sees it, so a name carrying a
+    separator becomes catalog structure - a server named "team/notes"
+    mints urn:air:host:mcp:cfg:team:notes, and "@org/x" mints the same
+    smeared _org:x shape !20 fixed for npm. Returns "" for a name that is
+    only separators or dots; the caller skips that declaration rather than
+    mint "top", a ".." segment, or - for "." - a ValueError out of
+    Path.with_suffix that would kill the whole scan.
+    """
+    flat = name.rstrip("/").rsplit("/", 1)[-1]
+    return "" if flat in {"", ".", ".."} else flat
+
+
 def _make_identifier(
     filepath: Path, root: Path, domain: str, namespace: str = "script",
     keep_suffix: bool = False,
@@ -299,6 +316,14 @@ def _make_identifier(
     ARD v0.91 Appendix C form: urn:air:<publisher>:<namespace>:<name>.
     keep_suffix keeps the extension (".sh") so foo.py and foo.sh in one
     directory don't collide into one identifier.
+
+    The argument is a path and every part of it becomes a ":" segment, so
+    a caller holding a publisher-declared name (a bin key, an mcpServers
+    key) must pass it through _declared_segment before joining. The slug
+    regex cannot defend that door: it never sees a separator, only the
+    parts the path already split into. An absolute declared name is worse
+    than smeared - "/etc/passwd" makes relative_to() fail, the fallback
+    drops the drive part, and the URN claims a location outside the root.
     """
     try:
         rel = filepath.relative_to(root)
@@ -541,7 +566,8 @@ def _package_json_entries(
         # Scope resolution happens here, before any path joining: the
         # command arrives at _make_identifier already unscoped, never
         # cleaned by the slug regex after the fact.
-        commands = [(dist.rsplit("/", 1)[-1], bin_field)]
+        unscoped = _declared_segment(dist)
+        commands = [(unscoped, bin_field)] if unscoped else []
     elif isinstance(bin_field, dict):
         # npm links .bin/<key> only after dropping the directory part of the
         # key, so the key is not the command name. Verified against the live
@@ -558,7 +584,7 @@ def _package_json_entries(
         for k, v in bin_field.items():
             if not (isinstance(k, str) and isinstance(v, str) and v):
                 continue
-            name = k.rstrip("/").rsplit("/", 1)[-1]
+            name = _declared_segment(k)
             if name:
                 linked[name] = v
         commands = sorted(linked.items())
@@ -707,6 +733,18 @@ def catalog_directory(
         for name, cfg in servers.items():
             if not isinstance(cfg, dict):
                 continue
+            # The one lane where a declared name still reaches the path
+            # join carrying separators: these are arbitrary JSON keys,
+            # unlike [project.scripts] keys, whose charset _TOML_KEY
+            # happens to constrain to exactly the slug-safe set.
+            flat = _declared_segment(name)
+            if not flat:
+                print(
+                    f"ard-catalogize: skipping {filepath}: "
+                    f"unusable server name {name!r}",
+                    file=sys.stderr,
+                )
+                continue
             mcp_args = cfg.get("args")
             cmd = " ".join(
                 shlex.quote(str(p))
@@ -719,8 +757,11 @@ def catalog_directory(
             ).strip()
             server_url = str(cfg.get("url", "")).strip()
             desc = f"MCP server {name} ({'http' if server_url else 'stdio'})."
+            # flat, not name: the identifier is the only field that turns
+            # a separator into structure. displayName, aliases and tags
+            # keep what the publisher wrote.
             identifier = _make_identifier(
-                filepath.parent / f"{name}.mcp", root, domain, "mcp"
+                filepath.parent / f"{flat}.mcp", root, domain, "mcp"
             )
             invoke = cmd or server_url
             entries.append({
@@ -880,14 +921,25 @@ def main() -> int:
     all_entries.extend(project_entries)
     all_schemas.update(project_schemas)
 
-    # Deduplicate by identifier
-    seen: set[str] = set()
+    # Deduplicate by identifier. First wins, unchanged - but say so: two
+    # sources that slug to one URN ("my tool.py" and "my_tool.py" both
+    # become scripts:my_tool) used to lose one entry with no output
+    # anywhere, and the summary below prints the post-dedupe count, so
+    # nothing downstream could notice the drop.
+    seen: dict[str, dict[str, Any]] = {}
     deduped: list[dict[str, Any]] = []
     for entry in all_entries:
         ident = entry["identifier"]
-        if ident not in seen:
-            seen.add(ident)
-            deduped.append(entry)
+        if ident in seen:
+            print(
+                f"ard-catalogize: duplicate {ident}: keeping "
+                f"{seen[ident].get('url', '?')}, dropping "
+                f"{entry.get('url', '?')}",
+                file=sys.stderr,
+            )
+            continue
+        seen[ident] = entry
+        deduped.append(entry)
 
     output_path = Path(args.output)
     if not output_path.is_absolute():
