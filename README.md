@@ -145,9 +145,16 @@ absent), and the run itself stays with your shell.
 
 `POST /search` returns one page: `pageSize` is 1–100 (default 10) and the
 response carries a `pageToken` cursor while more local rows remain — pass it
-back unchanged for the next page. The cursor carries the query it was minted
-for, so replaying it against a different `text`/`filter` is refused with 400
-instead of quietly paging a different result set. Paging is local: send
+back unchanged for the next page. Rows are ranked by `(score, identifier)`, so
+a score tie cannot fall back to catalog order and move a page boundary the
+next time the catalog is regenerated. The cursor names the last row of the
+page it came from rather than a position in the result set: entries cataloged
+or removed mid-walk shift nothing that was already handed out, and a row added
+ahead of the cursor simply belongs to the next walk. The cursor also carries
+the query it was minted for, so replaying it against a different
+`text`/`filter` is refused with 400 instead of quietly paging a different
+result set. Cursors are versioned; one minted by an older release is refused
+the same way rather than reinterpreted. Paging is local: send
 `"federation": "none"` alongside a `pageToken`, because merged peer ordering
 is not stable between requests. A `pageSize` outside 1–100 and an unknown
 `federation` mode are 400s as well, not silent clamps.
@@ -157,9 +164,11 @@ no relevance, no federation, stable order. Rows are ordered by the `orderBy`
 field with `identifier` as the tiebreak: a `displayName` shared by several
 scripts would otherwise fall back to catalog order and move a page boundary
 the next time the catalog is regenerated. It takes `filter`, `orderBy`,
-`pageSize` (1–100, default 20) and the same `pageToken` cursor, which
-addresses an offset rather than a snapshot — entries added or removed
-mid-walk still shift the rows behind it. The filter
+`pageSize` (1–100, default 20) and the same `pageToken` cursor, with the same
+guarantee: every row present when the walk started is delivered exactly once,
+whether or not the catalog is regenerated in between. `orderBy=... DESC` reads
+the same order backwards, and a cursor minted by one direction or ordering is
+refused by the other. The filter
 grammar is the Appendix A subset this catalog can honour — `field=value`
 clauses joined by `AND`, comma-separated values inside one field meaning
 OR — over `displayName` (case-insensitive) and `type`. `publisherId`,

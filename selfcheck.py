@@ -503,7 +503,7 @@ def main() -> int:
             search_catalog,
         )
 
-        total, hits = search_catalog(catalog, "enumerate subdomains", None, 5)
+        total, hits, _ = search_catalog(catalog, "enumerate subdomains", None, 5)
         assert hits and hits[0]["displayName"] == "scan_subdomains", hits
         assert total >= 1 and 0 <= hits[0]["score"] <= 100, hits[0]
         # default advert URL must be reachable, not a literal brace string
@@ -515,13 +515,13 @@ def main() -> int:
             e for e in catalog["entries"] if e["displayName"] == "scan_subdomains"
         )
         poisoned = {"entries": [{**scan_entry, "score": 999}]}
-        _, phits = search_catalog(poisoned, "enumerate subdomains", None, 5)
+        _, phits, _ = search_catalog(poisoned, "enumerate subdomains", None, 5)
         assert phits[0]["score"] <= 100, phits[0]
 
         # Scores are normalized by total field weight before the 0-100 band.
         # Before that, any decent hit clamped to 100 and the ranking was a
         # plateau, so guard both halves: no saturation, order preserved.
-        _, shits = search_catalog(catalog, "enumerate subdomains", None, 5)
+        _, shits, _ = search_catalog(catalog, "enumerate subdomains", None, 5)
         assert shits[0]["score"] < 100, shits[0]["score"]
         strong = {
             "displayName": "alpha beta", "description": "alpha beta",
@@ -529,52 +529,94 @@ def main() -> int:
             "representativeQueries": ["alpha beta"],
         }
         weak = {"displayName": "alpha", "description": "gamma delta"}
-        _, ohits = search_catalog(
+        _, ohits, _ = search_catalog(
             {"entries": [weak, strong]}, "alpha beta", None, 5
         )
         assert [h["displayName"] for h in ohits] == ["alpha beta", "alpha"], ohits
         assert ohits[0]["score"] > ohits[1]["score"], ohits
-        _, hits = search_catalog(
+        _, hits, _ = search_catalog(
             catalog, "product prices",
             ["application/vnd.ard-kit.script+json"], 5,
         )
         assert hits and hits[0]["displayName"] == "fetch_prices", hits
-        assert search_catalog(catalog, "zzz nomatch", None, 5) == (0, [])
+        assert search_catalog(catalog, "zzz nomatch", None, 5) == (0, [], None)
 
-        # spec 5.3.2 paging: offsets partition the match set exactly once
+        # spec 5.3.2 paging: cursor pages partition the match set exactly once
         walk_query = "deploy hermes gateway rotate certificates subdomains"
-        walk_total, _ = search_catalog(catalog, walk_query, None, 1)
+        walk_total = search_catalog(catalog, walk_query, None, 1)[0]
         # a fixture that stopped spreading across pages would make the walk
         # below vacuous, so fail here instead
         assert walk_total >= 3, walk_total
-        paged = []
-        for off in range(0, walk_total, 2):
-            _, chunk = search_catalog(catalog, walk_query, None, 2, off)
+        paged, cursors, after = [], [], None
+        for _ in range(walk_total):
+            _, chunk, after = search_catalog(
+                catalog, walk_query, None, 2, after
+            )
             paged.extend(e["identifier"] for e in chunk)
+            cursors.append(after)
+            if after is None:
+                break
+        else:
+            raise AssertionError("search walk did not terminate")
         assert len(paged) == walk_total, (len(paged), walk_total)
         assert len(set(paged)) == walk_total, paged
-        # the same offset twice returns the same rows: ties in the score must
-        # not reshuffle between requests or paging leaks and drops entries
-        _, twice = search_catalog(catalog, walk_query, None, 2, 2)
+        # replaying a cursor returns the rows it returned before: ties in the
+        # score must not reshuffle between requests or paging leaks and drops
+        _, twice, _ = search_catalog(catalog, walk_query, None, 2, cursors[0])
         assert [e["identifier"] for e in twice] == paged[2:4], twice
-        # past the end: empty page, total unchanged
-        assert search_catalog(catalog, walk_query, None, 2, 999)[1] == []
-        # the cursor is this encoding, and it refuses a foreign query
+        # a score tie is broken by identifier, not by catalog order: two rows
+        # that score the same and a catalog regenerated between the pages used
+        # to drop one of them out of the walk entirely
+        tie_a = {
+            "identifier": "urn:x:tie_a", "displayName": "tie",
+            "description": "gamma",
+        }
+        tie_b = {**tie_a, "identifier": "urn:x:tie_b"}
+        _, tie_first, tie_next = search_catalog(
+            {"entries": [tie_a, tie_b]}, "gamma", None, 1
+        )
+        assert tie_next is not None, tie_first
+        _, tie_second, _ = search_catalog(
+            {"entries": [tie_b, tie_a]}, "gamma", None, 1, tie_next
+        )
+        assert sorted(
+            e["identifier"] for e in tie_first + tie_second
+        ) == ["urn:x:tie_a", "urn:x:tie_b"], (tie_first, tie_second)
+        # below the lowest rank there is nothing left to hand out, and the
+        # total still counts only rows the walk can reach
+        assert search_catalog(catalog, walk_query, None, 2, (0.0, "")) == (
+            walk_total, [], None,
+        )
+        # the cursor is this encoding, and it refuses a foreign query or a key
+        # minted for the other lane
         fp = query_fingerprint(walk_query, None)
-        assert _page_token_decode(_page_token_encode(2, fp), fp) == 2
+        float_key = _page_token_encode((0.5, "urn:x"), fp)
+        assert _page_token_decode(float_key, fp, float) == (0.5, "urn:x")
+        assert _page_token_decode(float_key, fp, str) is None
+        str_key = _page_token_encode(("ard-kit registry", "urn:x"), fp)
+        assert _page_token_decode(str_key, fp, str) == (
+            "ard-kit registry", "urn:x",
+        )
+        assert _page_token_decode(str_key, fp, float) is None
         assert _page_token_decode(
-            _page_token_encode(2, fp), query_fingerprint("other", None)
+            float_key, query_fingerprint("other", None), float
         ) is None
-        assert _page_token_decode("junk!!", fp) is None
+        assert _page_token_decode("junk!!", fp, float) is None
+        # a version-1 offset payload is refused, not read as a seek position
+        import base64
+        v1 = base64.urlsafe_b64encode(json.dumps(
+            {"v": 1, "o": 2, "q": fp}, separators=(",", ":"), sort_keys=True,
+        ).encode("utf-8")).decode("ascii").rstrip("=")
+        assert _page_token_decode(v1, fp, float) is None
         # type-filtered skill search + shell docstring search + mcp search
-        _, hits = search_catalog(
+        _, hits, _ = search_catalog(
             catalog, "deploy hermes gateway",
             ['text/markdown; profile="urn:air:agent-skills"'], 5,
         )
         assert hits and hits[0]["displayName"] == "deploy-hermes", hits
-        _, hits = search_catalog(catalog, "rotate TLS certificates", None, 5)
+        _, hits, _ = search_catalog(catalog, "rotate TLS certificates", None, 5)
         assert hits and hits[0]["displayName"] == "rotate_certs", hits
-        _, hits = search_catalog(
+        _, hits, _ = search_catalog(
             catalog, "mcp weather",
             ["application/mcp-server-card+json"], 5,
         )
@@ -690,7 +732,15 @@ def main() -> int:
         # the cursor walks every matching row exactly once, then stops
         page = search({"query": {"text": walk_query}, "pageSize": 2})
         assert page["totalResults"] == walk_total, page["totalResults"]
-        assert _page_token_decode(page["pageToken"], fp) == 2, page["pageToken"]
+        cursor_key = _page_token_decode(page["pageToken"], fp, float)
+        assert cursor_key is not None, page["pageToken"]
+        # the cursor names the last row it delivered rather than a position in
+        # the catalog: that is what keeps a mid-walk regeneration from moving
+        # rows the client has already been handed
+        assert cursor_key[1] == page["results"][-1]["identifier"], cursor_key
+        assert min(100, round(100 * cursor_key[0])) == page["results"][-1][
+            "score"
+        ], cursor_key
         walked = []
         for _ in range(walk_total + 2):
             walked.extend(r["identifier"] for r in page["results"])
@@ -713,7 +763,12 @@ def main() -> int:
         assert echoed["query"]["filter"] == {"type": [script_type]}, echoed
         # bad input is refused, never clamped or reinterpreted: a silently
         # widened pageSize or an ignored cursor is invisible to the client
-        foreign = _page_token_encode(2, query_fingerprint("unrelated", None))
+        foreign = _page_token_encode(
+            (0.5, "urn:x"), query_fingerprint("unrelated", None)
+        )
+        # the fingerprint is not a secret, so a hand-made token can carry the
+        # right query and the other lane's key type; bisect would raise on it
+        wrong_lane_key = _page_token_encode(("ard-kit registry", "urn:x"), fp)
         for bad in (
             {"query": {"text": "subdomains"}, "pageSize": -5},
             {"query": {"text": "subdomains"}, "pageSize": 0},
@@ -723,6 +778,7 @@ def main() -> int:
             {"query": {"text": "subdomains"}, "pageToken": "junk!!"},
             {"query": {"text": "subdomains"}, "pageToken": 5},
             {"query": {"text": "subdomains"}, "pageToken": foreign},
+            {"query": {"text": walk_query}, "pageToken": wrong_lane_key},
         ):
             assert search_code(bad) == 400, bad
 
@@ -805,6 +861,71 @@ def main() -> int:
         finally:
             out.write_text(original_catalog, encoding="utf-8")
         assert sorted(walked_tied) == tied_ids, walked_tied
+        # the catalog is regenerated while a client walks it. An offset cursor
+        # served rows the client had already seen when entries were added ahead
+        # of it and skipped a row when one was removed; a cursor that names a
+        # row is moved by neither.
+        def walk_moving(mutate, order_by="displayName"):
+            """Page 1, regenerate the catalog under the cursor, walk the rest."""
+            listing = "?pageSize=2&orderBy=" + q(order_by)
+            body = agents(listing)
+            seen = [r["identifier"] for r in body["results"]]
+            moved = json.loads(original_catalog)
+            mutate(moved["entries"])
+            truth = [e["identifier"] for e in moved["entries"]]
+            out.write_text(json.dumps(moved), encoding="utf-8")
+            try:
+                pages = 0
+                while body.get("pageToken") is not None:
+                    pages += 1
+                    assert pages < 40, "moving-catalog walk did not terminate"
+                    body = agents(
+                        listing + "&pageToken=" + q(body["pageToken"])
+                    )
+                    seen.extend(r["identifier"] for r in body["results"])
+            finally:
+                out.write_text(original_catalog, encoding="utf-8")
+            return seen, truth
+
+        def name_key(entry: dict) -> tuple[str, str]:
+            return (str(entry.get("displayName", "")), entry["identifier"])
+
+        # the listing order, derived here rather than read off a response
+        ordered = sorted(catalog["entries"], key=name_key)
+        first_id, last_id = ordered[0]["identifier"], ordered[-1]["identifier"]
+        # the row a DESC page 1 ends on, i.e. the one its cursor names
+        desc_cursor_id = ordered[-2]["identifier"]
+
+        def add_early(entries: list[dict]) -> None:
+            for i in range(3):
+                entries.append({
+                    **dict(entries[0]),
+                    "identifier": f"urn:x:new_{i}",
+                    "displayName": f"aaa_new_{i}",
+                })
+
+        def drop(identifier: str):
+            def mutate(entries: list[dict]) -> None:
+                entries[:] = [
+                    e for e in entries if e["identifier"] != identifier
+                ]
+            return mutate
+
+        new_ids = {f"urn:x:new_{i}" for i in range(3)}
+        # rows added ahead of the cursor belong to the next walk, and nothing
+        # already behind it is served a second time
+        seen, truth = walk_moving(add_early)
+        assert sorted(seen) == sorted(set(truth) - new_ids), seen
+        # dropping a delivered row neither re-serves it nor opens a hole
+        seen, truth = walk_moving(drop(first_id))
+        assert sorted(seen) == sorted(set(truth) | {first_id}), seen
+        # same guarantee through the backward window DESC reads: the cursor row
+        # itself is gone, and the page still starts where it used to end
+        seen, truth = walk_moving(drop(desc_cursor_id), "displayName DESC")
+        assert sorted(seen) == sorted(set(truth) | {desc_cursor_id}), seen
+        # a row the walk had not reached yet is simply absent from it
+        seen, truth = walk_moving(drop(last_id))
+        assert sorted(seen) == sorted(truth), seen
         # DESC flips the order; a cursor belongs to the listing that made it
         desc = agents("?pageSize=2&orderBy=" + q("displayName DESC"))
         assert [r["displayName"] for r in desc["results"]] == sorted(
@@ -1099,7 +1220,9 @@ def main() -> int:
         ], referred
         assert referred["totalResults"] == local_total, referred
         # a cursor is only usable with federation off
-        cursor = _page_token_encode(1, query_fingerprint("scan ports", None))
+        cursor = _page_token_encode(
+            (0.5, "urn:x"), query_fingerprint("scan ports", None)
+        )
         assert fed_code({"query": fed_query, "pageToken": cursor}) == 400
         assert fed_code({
             "query": fed_query, "pageToken": cursor, "federation": "none",

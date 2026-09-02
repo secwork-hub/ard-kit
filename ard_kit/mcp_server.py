@@ -137,11 +137,11 @@ def call_tool(
                 {"error": "pageSize must be an integer in 1..100"}, True
             )
         fingerprint = query_fingerprint(text, type_filter)
-        offset = 0
+        after: tuple[float, str] | None = None
         token = arguments.get("pageToken")
         if token is not None:
             decoded = (
-                _page_token_decode(token, fingerprint)
+                _page_token_decode(token, fingerprint, float)
                 if isinstance(token, str)
                 else None
             )
@@ -153,13 +153,13 @@ def call_tool(
                     },
                     True,
                 )
-            offset = decoded
+            after = decoded
         try:
             catalog = load_catalog(catalog_path)
         except (OSError, json.JSONDecodeError) as exc:
             return _result({"error": f"catalog unreadable: {exc}"}, True)
-        total, hits = search_catalog(
-            catalog, text, type_filter, page_size, offset
+        total, hits, next_key = search_catalog(
+            catalog, text, type_filter, page_size, after
         )
         # Summaries only: a whole entry costs the model context for fields it
         # cannot act on. The invoke schema comes from ard_inspect, once.
@@ -174,12 +174,10 @@ def call_tool(
             for hit in hits
         ]
         payload: dict[str, Any] = {"totalResults": total, "results": results}
-        if offset + len(results) < total:
+        if next_key is not None:
             # Without a cursor, totalResults named rows the model could see
             # and never reach - the same lie the HTTP surface used to tell.
-            payload["pageToken"] = _page_token_encode(
-                offset + len(results), fingerprint
-            )
+            payload["pageToken"] = _page_token_encode(next_key, fingerprint)
         return _result(payload)
 
     if name == "ard_inspect":

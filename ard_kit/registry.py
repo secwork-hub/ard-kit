@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import bisect
 import hashlib
 import hmac
 import json
@@ -96,13 +97,15 @@ def search_catalog(
     text: str,
     type_filter: list[str] | None,
     page_size: int,
-    offset: int = 0,
-) -> tuple[int, list[dict[str, Any]]]:
-    """Return (total matches, one page of results starting at offset).
+    after: tuple[float, str] | None = None,
+) -> tuple[int, list[dict[str, Any]], tuple[float, str] | None]:
+    """Return (total matches, one page, key of the next page or None).
 
-    The sort is stable over catalog order, so pages partition the match set
-    exactly once for a fixed catalog file. A catalogize run between two
-    pages can shift rows: the cursor is an offset, not a snapshot.
+    Ranked by (score, identifier): a score tie used to fall back to catalog
+    order, which moves when the catalog is regenerated, so a tie group cut by
+    a page boundary handed the walking client one row twice and another never.
+    `after` is a seek position, not an offset — rows added or removed mid-walk
+    shift nothing that was already handed out.
     """
     qtokens = _tokens(text)
     results = []
@@ -112,17 +115,22 @@ def search_catalog(
         s = score_entry(entry, qtokens) if qtokens else 0.0
         if qtokens and s <= 0:
             continue
-        results.append((s, entry))
-    results.sort(key=lambda pair: pair[0], reverse=True)
-    # score_entry returns a 0-1 value normalized by total field weight, so
-    # the clamp is a guard against catalog-supplied scores, not calibration.
-    window = results[offset : offset + max(1, min(page_size, 100))]
+        results.append(((s, str(entry.get("identifier", ""))), entry))
+    results.sort(key=lambda pair: pair[0])
+    keys = [pair[0] for pair in results]
+    n = max(1, min(page_size, 100))
+    # Highest rank first: the page ends at the cursor and grows backwards, so
+    # deleting the cursor row itself still lands on the boundary it owned.
+    hi = bisect.bisect_left(keys, after) if after is not None else len(keys)
+    start = max(0, hi - n)
     page = [
+        # score_entry returns a 0-1 value normalized by total field weight, so
+        # the clamp is a guard against catalog-supplied scores, not calibration.
         # computed score last: a catalog-supplied "score" must not win.
         {**entry, "score": min(100, round(100 * s))}
-        for s, entry in window
+        for (s, _), entry in results[start:hi][::-1]
     ]
-    return len(results), page
+    return len(results), page, (keys[start] if start > 0 else None)
 
 
 def _as_int(value: Any, default: int) -> int:
@@ -134,8 +142,8 @@ def _as_int(value: Any, default: int) -> int:
 
 
 # Bumping this invalidates cursors already in flight instead of silently
-# reading an old payload shape as an offset.
-_PAGE_TOKEN_VERSION = 1
+# reading an old payload shape as a seek position.
+_PAGE_TOKEN_VERSION = 2
 
 
 def query_fingerprint(text: str, type_filter: list[str] | None) -> str:
@@ -146,10 +154,10 @@ def query_fingerprint(text: str, type_filter: list[str] | None) -> str:
     return hashlib.sha256(payload).hexdigest()[:16]
 
 
-def _page_token_encode(offset: int, fingerprint: str) -> str:
-    """Opaque cursor: an offset plus the query it was minted for."""
+def _page_token_encode(key: tuple, fingerprint: str) -> str:
+    """Opaque cursor: a seek position plus the query it was minted for."""
     raw = json.dumps(
-        {"v": _PAGE_TOKEN_VERSION, "o": offset, "q": fingerprint},
+        {"v": _PAGE_TOKEN_VERSION, "k": list(key), "q": fingerprint},
         separators=(",", ":"),
         sort_keys=True,
     ).encode("utf-8")
@@ -157,12 +165,17 @@ def _page_token_encode(offset: int, fingerprint: str) -> str:
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
-def _page_token_decode(token: str, fingerprint: str) -> int | None:
-    """Offset for this query, or None if the token is not usable here.
+def _page_token_decode(
+    token: str, fingerprint: str, key_type: type
+) -> tuple | None:
+    """Seek position for this query, or None if the token is not usable here.
 
     A cursor replayed against a different text/filter would page through a
     different result set, so a fingerprint mismatch is refused rather than
-    reinterpreted. Same for junk, a foreign version, or a negative offset.
+    reinterpreted. Same for junk or a foreign version. The key shape is
+    checked against the lane's own type because the fingerprint is not a
+    secret: a hand-made token would reach bisect, and comparing a str against
+    float scores raises straight out of the handler.
     """
     padded = token + "=" * (-len(token) % 4)
     try:
@@ -173,11 +186,15 @@ def _page_token_decode(token: str, fingerprint: str) -> int | None:
         return None
     if data.get("q") != fingerprint:
         return None
-    offset = data.get("o")
-    # bool is an int in Python; True as an offset is a bug, not page 1.
-    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+    key = data.get("k")
+    if (
+        not isinstance(key, list)
+        or len(key) != 2
+        or not isinstance(key[0], key_type)
+        or not isinstance(key[1], str)
+    ):
         return None
-    return offset
+    return (key[0], key[1])
 
 
 def _term_values(entry: dict[str, Any], path: str) -> list[str]:
@@ -428,14 +445,22 @@ def parse_order_by(order_by: str) -> tuple[str, bool]:
     return field, direction == "DESC"
 
 
+def _list_key(entry: dict[str, Any], field: str) -> tuple[str, str]:
+    """Total order for GET /agents: the ordered field, then the identifier."""
+    return (str(entry.get(field, "")), str(entry.get("identifier", "")))
+
+
 def list_agents(
     catalog: dict[str, Any],
     filters: dict[str, list[str]],
     order_by: str,
     page_size: int,
-    offset: int = 0,
-) -> tuple[int, list[dict[str, Any]]]:
-    """Deterministic listing: filtered, totally ordered, offset window."""
+    after: tuple[str, str] | None = None,
+) -> tuple[int, list[dict[str, Any]], tuple[str, str] | None]:
+    """Deterministic listing: filtered, totally ordered, seek window.
+
+    Returns (row count, one page, key of the next page or None).
+    """
     field, reverse = parse_order_by(order_by)
     rows = []
     for entry in catalog.get("entries", []):
@@ -454,20 +479,33 @@ def list_agents(
     # the catalog is regenerated: a tie group cut by a page boundary then
     # hands the walking client one row twice and another never. Identifiers
     # are unique per catalog (catalogize dedupes on them), so this is a total
-    # order and page boundaries hold as long as the entries themselves do.
-    # The cursor still addresses an offset rather than a snapshot: entries
-    # added or removed mid-walk shift the rows behind it either way.
-    rows.sort(
-        key=lambda e: (str(e.get(field, "")), str(e.get("identifier", ""))),
-        reverse=reverse,
-    )
-    window = rows[offset : offset + max(1, min(page_size, 100))]
+    # order. Rows are sorted ascending and a DESC page is read backwards off
+    # the same keys: one order, one bisect, and the cursor names a row rather
+    # than a position, so entries added or removed mid-walk cannot shift what
+    # was already handed out.
+    rows.sort(key=lambda e: _list_key(e, field))
+    keys = [_list_key(e, field) for e in rows]
+    n = max(1, min(page_size, 100))
+    if reverse:
+        # The page ends at the cursor and grows backwards, so deleting the
+        # cursor row itself still lands on the boundary it used to own.
+        hi = (
+            bisect.bisect_left(keys, after) if after is not None else len(keys)
+        )
+        start = max(0, hi - n)
+        window = rows[start:hi][::-1]
+        next_key = keys[start] if start > 0 else None
+    else:
+        lo = bisect.bisect_right(keys, after) if after is not None else 0
+        window = rows[lo : lo + n]
+        end = lo + len(window)
+        next_key = keys[end - 1] if window and end < len(rows) else None
     page = [
         # representativeQueries index an entry, they do not present it.
         {k: v for k, v in entry.items() if k != "representativeQueries"}
         for entry in window
     ]
-    return len(rows), page
+    return len(rows), page, next_key
 
 
 def list_response(
@@ -489,26 +527,26 @@ def list_response(
     fingerprint = query_fingerprint(
         "agents\x00" + filter_expr + "\x00" + order_by, None
     )
-    offset = 0
+    after: tuple[str, str] | None = None
     token = params.get("pageToken", [None])[0]
     if token is not None:
-        decoded = _page_token_decode(token, fingerprint)
+        decoded = _page_token_decode(token, fingerprint, str)
         if decoded is None:
             return 400, {
                 "error": "pageToken is invalid or was minted for "
                 "another listing"
             }
-        offset = decoded
+        after = decoded
     try:
         catalog = load_catalog(catalog_path)
     except (OSError, json.JSONDecodeError) as exc:
         return 500, {"error": f"catalog unreadable: {exc}"}
-    total, page = list_agents(catalog, filters, order_by, page_size, offset)
+    total, page, next_key = list_agents(
+        catalog, filters, order_by, page_size, after
+    )
     payload: dict[str, Any] = {"results": page, "totalResults": total}
-    if offset + len(page) < total:
-        payload["pageToken"] = _page_token_encode(
-            offset + len(page), fingerprint
-        )
+    if next_key is not None:
+        payload["pageToken"] = _page_token_encode(next_key, fingerprint)
     return 200, payload
 
 
@@ -657,11 +695,11 @@ def make_handler(
                 )
                 return
             fingerprint = query_fingerprint(text, type_filter)
-            offset = 0
+            after: tuple[float, str] | None = None
             token = req.get("pageToken")
             if token is not None:
                 decoded = (
-                    _page_token_decode(token, fingerprint)
+                    _page_token_decode(token, fingerprint, float)
                     if isinstance(token, str)
                     else None
                 )
@@ -685,16 +723,15 @@ def make_handler(
                         },
                     )
                     return
-                offset = decoded
+                after = decoded
             try:
                 catalog = load_catalog(catalog_path)
             except (OSError, json.JSONDecodeError) as exc:
                 self._send(500, {"error": f"catalog unreadable: {exc}"})
                 return
-            total, results = search_catalog(
-                catalog, text, type_filter, page_size, offset
+            total, results, next_key = search_catalog(
+                catalog, text, type_filter, page_size, after
             )
-            local_count = len(results)
             # Spec 5.3.2: a result names the registry it came from. Local hits
             # are ours; peer hits get their source in federated_search().
             for result in results:
@@ -748,12 +785,12 @@ def make_handler(
                 response["query"]["filter"] = {"type": type_filter}
             if referrals:
                 response["referrals"] = referrals
-            if not remote and offset + local_count < total:
+            if not remote and next_key is not None:
                 # Spec 5.3.2 names the response cursor pageToken as well.
                 # Only local pages are pageable, hence no cursor once peer
                 # results merged into this page.
                 response["pageToken"] = _page_token_encode(
-                    offset + local_count, fingerprint
+                    next_key, fingerprint
                 )
             self._send(200, response)
 
