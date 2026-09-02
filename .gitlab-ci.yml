@@ -1,5 +1,5 @@
-# The public README claims "checked against the official ARD conformance
-# suite on every push" — this file is what makes that true. Stdlib only,
+# The public README says the official conformance CLI (ards-project/ard-spec)
+# runs on every push — this file is what makes that true. Stdlib only,
 # no runner beyond gitlab.com shared runners.
 stages: [check]
 

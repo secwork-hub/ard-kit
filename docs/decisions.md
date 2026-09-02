@@ -195,12 +195,13 @@ the call site that stopped passing the argument.
 
 ## How changes are accepted
 
-A green pipeline is not the gate for most work - the check that decides is not
-one the landing environment can reproduce, and CI has run out of minutes
-before, failing jobs without a trace. It is narrowed, not waived:
-the pinned `conformance-test` job cannot be reproduced in the landing
-environment (network downloads are forbidden there), so it alone is waited
-for, and only on a gate-branch pushed for that one check. Everything else
+A green pipeline is not the gate for most work - the pipeline adds exactly one
+check the landing environment cannot reproduce, the pinned conformance step;
+the rest of it is the local gate run again, and CI has run out of minutes
+before, failing jobs without a trace. It is narrowed, not waived: that step
+lives inside the single `selfcheck` job, and its network download is forbidden
+in the landing environment, so a gate-branch does not run a different job - it
+reads the same `selfcheck` result before `main` has moved. Everything else
 lands on the local gate below and never waits for CI. The gate is:
 
 1. `selfcheck.py` green.
@@ -233,7 +234,7 @@ extraction. A pure bump or a docs-only edit cannot fail it, so it lands by a
 direct ff-push to `main` (both remotes, single-parent), the MR trail optional.
 
 **A pure bump does not wait for the pipeline.** It rides no gate-branch: a
-logic-free carrier bump cannot fail the pinned-conformance job, and the
+logic-free carrier bump cannot fail the pinned conformance step, and the
 three-carrier agreement is checked in a versioned place - `check_versions()`
 inside `selfcheck.py`, which the `selfcheck` CI job runs on every push
 (`.gitlab-ci.yml` has no `rules:`); the pre-push hook is the same check
@@ -275,7 +276,9 @@ the only functional change - the Hermes-compatible `command` form - sat in the
 gitignored root `mcp.json`, so no tracked payload rode the bump. `v0.15.8` was
 never tagged and 0.15.8 never reached PyPI. Bump the carriers only when a
 tracked payload rides with them; a version spent as a signal to a local tool is
-a spent public contract, not a release.
+a spent public contract, not a release. A spent number is never reused - the
+next release takes the next number, so `v0.15.8` is not tagged and 0.15.8 not
+published even if a real payload lands later.
 
 ## Known trade-offs
 
