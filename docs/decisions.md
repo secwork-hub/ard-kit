@@ -195,8 +195,12 @@ the call site that stopped passing the argument.
 
 ## How changes are accepted
 
-A green pipeline is not the gate - the project runs out of CI minutes and
-jobs then fail without a trace. The gate is:
+A green pipeline is not the gate for most work - the project has run out of
+CI minutes and jobs then failed without a trace. It is narrowed, not waived:
+the pinned `conformance-test` job cannot be reproduced in the landing
+environment (network downloads are forbidden there), so it alone is waited
+for, and only on a gate-branch pushed for that one check. Everything else
+lands on the local gate below and never waits for CI. The gate is:
 
 1. `selfcheck.py` green.
 2. A **targeted** flip: revert the single most fragile expression the change
@@ -204,7 +208,8 @@ jobs then fail without a trace. The gate is:
    red, restore. Flipping a master switch proves only that the suite runs.
 3. A wheel build for anything that ships.
 4. For extraction changes, a recatalogize of a real corpus with the field diff
-   printed, and `0` changed on the rerun.
+   printed, and `0` changed on the rerun - of the catalog **and** the
+   `.inspect.json` sidecar: two files, not one.
 
 Step 4 has a known blind spot: a station whose root ships `pyproject.toml`
 never exercises the `package.json` lane, so `0/0/0` there proves absence of
@@ -215,6 +220,47 @@ The version lives in three carriers - `ard_kit/__init__.py` (the truth),
 `pyproject.toml` and `.qoder-plugin/plugin.json` - and `check_versions()`
 refuses to run when they disagree. Release commits are pure bumps of those
 three files; features never ride along in them.
+
+**Changes land fast-forward-only - linear, no merge commit.** Re-established
+by the 0.15.7 release, whose bump, docs and fix commits landed with no merge
+commit between them, so the rule is asserted here rather than remembered.
+
+**A pure bump does not wait for the pipeline.** It rides no gate-branch: a
+logic-free carrier bump cannot fail the pinned-conformance job, and the
+three-carrier agreement is checked in a versioned place - `check_versions()`
+inside `selfcheck.py`, which the `selfcheck` CI job runs on every push
+(`.gitlab-ci.yml` has no `rules:`); the pre-push hook is the same check
+faster and locally, per-clone and not in the repo. Logic and extraction
+changes are the opposite - they ride a gate-branch and wait for conformance.
+Not waiting is not skipping: the bump's pipeline still runs, so a red one on
+`main` is read at the next landing, not never - the CI file records the
+precedent, a relative `catalogize.py` path that died with Errno 2 and was
+"masked until now by the missing runner quota". The fate is fixed here on
+purpose; letting it drift between "gate-branched" and "does not wait" is
+worse than either.
+
+## Release routine
+
+Publishing and its verification are run, not recalled - each step below has
+burned a release by being remembered instead of executed.
+
+**Publish explicit filenames; check `dist/` against the two expected names
+before `twine`.** Never a `dist/*` glob: `DeleteFile` has reported success on
+a stale prior-version sdist+wheel while the files persisted, and a glob would
+have shipped them. PyPI is append-only, so a wrong upload is retracted only by
+yank - the guard belongs before the upload, `dist/` holding exactly this
+version's sdist and wheel.
+
+**Install-verify: poll, then `--refresh`, then force-install, then read the
+version from the tool venv's own python at a neutral cwd.** The index can
+serve the new version on the first poll while uv's resolver still reports "no
+version" (a stale CDN edge); `UV_NO_CACHE=1` alone does not clear it,
+`--refresh` on top does. `uv tool upgrade` may falsely report "Nothing to
+upgrade", so the install is `--force`. Read the version with
+`importlib.metadata` from the venv's own interpreter run outside the repo - a
+cwd holding a stale `*.egg-info` reports that instead - and grep the shipped
+fix markers in the installed tree, because metadata alone does not prove the
+code moved.
 
 ## Known trade-offs
 
