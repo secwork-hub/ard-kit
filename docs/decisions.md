@@ -12,28 +12,46 @@ checked against `ard_kit/` or `selfcheck.py`, it does not belong in this file.
 **A command name never carries an npm scope.** `bin` in string form means "the
 name of the package", so `{"name": "@org/tool", "bin": "./cli.js"}` publishes
 one command. The scope is stripped before the name reaches the identifier
-builder (`dist.rsplit("/", 1)[-1]`), because `Path` would split `@org/tool`
+builder (`_declared_segment(dist)`), because `Path` would split `@org/tool`
 into two path parts and `_SLUG_SAFE` would silently rewrite `@org` into
 `_org`, leaking the scope into the URN as an extra segment:
 `urn:air:<host>:cli:_org:tool`. npm's own docs do not spell the strip out, so
-it was verified against the live CLI (npm 10.8.2: a scoped string `bin` links
-`.bin/tool`, an object `bin` uses its keys verbatim).
+it was verified against the live CLI (npm 11.11.0 / node 24.14.1): a scoped
+string `bin` links `.bin/tool`, and an object `bin` key is linked by its last
+path part too - `{"@org/tool": ...}` as `tool`, `{"deep/sub/dir": ...}` as
+`dir`, `{"trail//": ...}` as `trail` - except `{"@org/": ...}`, which keeps
+`@org`, with a later key winning a basename collision.
 
 **Conformance cannot guard this.** The spec's URN pattern allows `_` and `:`
 in the middle segment, so `urn:air:host:cli:_org:tool` passes both the regex
 and the schema while lying about the publisher. That failure mode is
-silent-publish, not silent-fail, which is why the assert in `selfcheck.py`
-section 8 is currently the only tripwire in the system. Validating identifiers
-where they are minted - the `_make_identifier` chokepoint - is the only fix
-that does not depend on someone remembering to write a test.
+silent-publish, not silent-fail, which is why the whole-string asserts in
+`selfcheck.py` section 8 are the only identifier tripwire in the system.
+
+**Flattening stays at the declared-name doors, not in `_make_identifier`.**
+Minting looked like the chokepoint and is not: `_make_identifier` takes a
+`Path` and cannot tell a publisher-declared name from a real one, and the flat
+value is load-bearing beyond the URN - for a `bin` entry it is also the
+`displayName`, `aliases` and `metadata.invoke`. So each door that holds a
+declared name calls `_declared_segment` where the name is resolved (string
+`bin`, object `bin` keys, `mcpServers` keys), and `_make_identifier`'s
+docstring carries the rule for a fourth door.
 
 **Scoped identifier asserts compare whole strings.** A substring check is dead
 on arrival here: the mangled URN still contains `tool`. Section 8 asserts
 `== "urn:air:localhost:cli:tool"`.
 
-**Object-form `bin` keys are still taken verbatim.** A scoped key therefore
-reproduces the same mangled URN through a second door. Known, tracked, not
-fixed at the time of writing.
+**Object-form `bin` keys are flattened like the string form.** Every key goes
+through `_declared_segment`, so a scoped key no longer reproduces the mangled
+URN through a second door; section 8 asserts the whole identifier list against
+the commands npm really links for scoped, slashed, degenerate and colliding
+keys.
+
+**A leading underscore in a segment is not malformed.** npm links the key
+`"@org/"` as the command `@org`, and `_SLUG_SAFE` writes that as `_org`, so
+`urn:air:<host>:cli:_org` is faithful to an installed command. Rejecting
+segments that start with `_` would reject a correct URN: the lie to catch is
+segment *count*, not segment spelling.
 
 ## Extraction boundary
 
