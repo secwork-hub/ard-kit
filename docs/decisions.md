@@ -224,6 +224,9 @@ three files; features never ride along in them.
 **Changes land fast-forward-only - linear, no merge commit.** Re-established
 by the 0.15.7 release, whose bump, docs and fix commits landed with no merge
 commit between them, so the rule is asserted here rather than remembered.
+Landed by `git merge --ff-only` and a push, never the platform merge button:
+`merge_method` is `merge`, so the button would write a two-parent commit; the
+rule is a lander convention, not platform-enforced.
 
 **A pure bump does not wait for the pipeline.** It rides no gate-branch: a
 logic-free carrier bump cannot fail the pinned-conformance job, and the
