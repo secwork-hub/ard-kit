@@ -228,6 +228,87 @@ def main() -> int:
             "urn:air:localhost:script:scripts:tool"
         ], bad_catalog["entries"]
 
+        # 0d. A publisher-declared name is one segment, never catalog
+        # structure. [project.scripts] keys cannot carry a separator this
+        # far - _TOML_KEY's key charset is exactly the slug-safe set - but
+        # mcpServers keys are arbitrary JSON strings and can.
+        from ard_kit.catalogize import _declared_segment
+
+        for raw, want in [
+            ("notes", "notes"),
+            ("my.tool", "my.tool"),
+            ("team/notes", "notes"),
+            ("@org/tool", "tool"),
+            ("deep/sub/dir", "dir"),
+            ("@org/", "@org"),
+            ("trail//", "trail"),
+            ("/etc/passwd", "passwd"),
+            (".", ""),
+            ("..", ""),
+            ("/", ""),
+            ("", ""),
+        ]:
+            assert _declared_segment(raw) == want, (raw, _declared_segment(raw))
+
+        name_ws = root / "namews"
+        (name_ws / "cfg").mkdir(parents=True)
+        (name_ws / "cfg" / ".mcp.json").write_text(
+            json.dumps({"mcpServers": {
+                "team/notes": {"command": "python3", "args": ["-m", "notes"]},
+                "@org/scoped": {"url": "http://localhost:9/mcp"},
+                ".": {"command": "nope"},
+            }}),
+            encoding="utf-8",
+        )
+        name_out = name_ws / "ai-catalog.json"
+        rname = subprocess.run(
+            [sys.executable, str(HERE / "ard_kit" / "catalogize.py"),
+             "--dir", "cfg", "--output", str(name_out)],
+            cwd=name_ws, capture_output=True, text=True,
+        )
+        assert rname.returncode == 0, (rname.returncode, rname.stderr)
+        name_catalog = json.loads(name_out.read_text(encoding="utf-8"))
+        got_ids = sorted(e["identifier"] for e in name_catalog["entries"])
+        assert got_ids == [
+            "urn:air:localhost:mcp:cfg:notes",
+            "urn:air:localhost:mcp:cfg:scoped",
+        ], got_ids
+        # the smeared shapes this replaced, spelled out so a regression is
+        # unmistakable: cfg:team:notes and cfg:_org:scoped
+        assert not any(":team:" in i or "_org" in i for i in got_ids), got_ids
+        # an unusable name costs one server, not the scan
+        assert "unusable server name" in rname.stderr, rname.stderr
+        by_declared = {e["identifier"]: e for e in name_catalog["entries"]}
+        assert by_declared["urn:air:localhost:mcp:cfg:notes"][
+            "displayName"
+        ] == "team/notes", by_declared
+
+        # Two files whose names differ only in slug-unsafe characters land
+        # on one URN. First wins, as before - but the drop is now named.
+        dup_ws = root / "dupws"
+        (dup_ws / "scripts").mkdir(parents=True)
+        for fname in ("my tool.py", "my_tool.py"):
+            (dup_ws / "scripts" / fname).write_text(
+                '"""Duplicate-slug probe."""\n'
+                + "# pad past the 100-byte junk floor so the scanner indexes it\n" * 3,
+                encoding="utf-8",
+            )
+        dup_out = dup_ws / "ai-catalog.json"
+        rdup = subprocess.run(
+            [sys.executable, str(HERE / "ard_kit" / "catalogize.py"),
+             "--dir", "scripts", "--output", str(dup_out)],
+            cwd=dup_ws, capture_output=True, text=True,
+        )
+        assert rdup.returncode == 0, (rdup.returncode, rdup.stderr)
+        dup_catalog = json.loads(dup_out.read_text(encoding="utf-8"))
+        assert [e["identifier"] for e in dup_catalog["entries"]] == [
+            "urn:air:localhost:script:scripts:my_tool"
+        ], dup_catalog["entries"]
+        assert "duplicate urn:air:localhost:script:scripts:my_tool" in rdup.stderr, (
+            rdup.stderr
+        )
+        assert "dropping" in rdup.stderr and "my_tool.py" in rdup.stderr, rdup.stderr
+
         # 1. catalogize
         out = root / "ai-catalog.json"
         r = subprocess.run(
