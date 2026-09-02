@@ -302,6 +302,12 @@ def _declared_segment(name: str) -> str:
     only separators or dots; the caller skips that declaration rather than
     mint "top", a ".." segment, or - for "." - a ValueError out of
     Path.with_suffix that would kill the whole scan.
+
+    "/"-only splitting is deliberate POSIX semantics, not an oversight: on
+    POSIX a backslash inside a declared name is an ordinary character, so the
+    name stays one honest segment; also splitting on backslash would mint a
+    shorter, wrong tail - a new lie replacing the old one. A Windows-separator
+    gate, if ever needed, is a separate concern. [F1]
     """
     flat = name.rstrip("/").rsplit("/", 1)[-1]
     return "" if flat in {"", ".", ".."} else flat
@@ -469,6 +475,11 @@ def catalog_project(
     entries: list[dict[str, Any]] = []
     schemas: dict[str, Any] = {}
     for command, target in sorted(commands.items()):
+        # Same guard as the mcp lane: _TOML_KEY's charset admits "." / ".."
+        # keys, so a [project.scripts] name is not slug-safe on charset alone.
+        command = _declared_segment(command)
+        if not command:
+            continue
         # Resolve the entry-point module to mine argparse flags. src-layout is
         # as common as a flat package; an unresolvable target simply means no
         # arguments, never a failed scan.
@@ -512,11 +523,11 @@ def catalog_project(
                 **({"version": version} if version else {}),
             },
         })
-        schemas[identifier] = {
+        schemas.setdefault(identifier, {
             "invoke": command,
             "description": desc,
             "arguments": _extract_argparse_args(source) if source else [],
-        }
+        })
     return entries, schemas
 
 
@@ -633,13 +644,13 @@ def _package_json_entries(
                 **({"version": version} if version else {}),
             },
         })
-        schemas[identifier] = {
+        schemas.setdefault(identifier, {
             "invoke": command,
             "description": desc,
             # No argparse to mine in JS; an empty argument list is a legal
             # schema (same shape as an unresolvable pyproject entry point).
             "arguments": [],
-        }
+        })
     return entries, schemas
 
 
@@ -676,11 +687,11 @@ def catalog_directory(
             filepath, root, domain, short_desc, keywords, docstring, "python3"
         )
         entries.append(entry)
-        schemas[entry["identifier"]] = {
+        schemas.setdefault(entry["identifier"], {
             "invoke": entry["metadata"]["invoke"],
             "description": short_desc,
             "arguments": _extract_argparse_args(filepath),
-        }
+        })
 
     # Shell scripts: leading comment block after the shebang as docstring.
     for filepath in sorted(scan_dir.rglob("*.sh")):
@@ -699,11 +710,11 @@ def catalog_directory(
             keep_suffix=True,  # foo.sh vs foo.py: distinct identifiers
         )
         entries.append(entry)
-        schemas[entry["identifier"]] = {
+        schemas.setdefault(entry["identifier"], {
             "invoke": entry["metadata"]["invoke"],
             "description": short_desc,
             "arguments": [],
-        }
+        })
 
     # MCP servers: .mcp.json client configs (Cursor/Claude/Qoder shape),
     # one entry per mcpServers key. env values are deliberately not
@@ -733,10 +744,11 @@ def catalog_directory(
         for name, cfg in servers.items():
             if not isinstance(cfg, dict):
                 continue
-            # The one lane where a declared name still reaches the path
-            # join carrying separators: these are arbitrary JSON keys,
-            # unlike [project.scripts] keys, whose charset _TOML_KEY
-            # happens to constrain to exactly the slug-safe set.
+            # Arbitrary JSON keys: a declared name can reach the path join
+            # carrying separators, or be a bare "." / "..", so reduce it to one
+            # honest segment or skip. The pyproject door runs the same guard -
+            # _TOML_KEY's charset also admits "." and "..", so neither lane's
+            # keys are slug-safe on charset alone.
             flat = _declared_segment(name)
             if not flat:
                 print(
@@ -782,11 +794,11 @@ def catalog_directory(
                     "docstring": "",
                 },
             })
-            schemas[identifier] = {
+            schemas.setdefault(identifier, {
                 "invoke": invoke,
                 "description": desc,
                 "arguments": [],
-            }
+            })
 
     # Agent skills: SKILL.md frontmatter; "invoked" by reading the file.
     for filepath in sorted(scan_dir.rglob("SKILL.md")):
@@ -832,11 +844,11 @@ def catalog_directory(
                 "docstring": desc_full[:500],
             },
         })
-        schemas[identifier] = {
+        schemas.setdefault(identifier, {
             "invoke": f"cat {shlex.quote(str(rel / 'SKILL.md'))}",
             "description": desc,
             "arguments": [],
-        }
+        })
 
     return entries, schemas
 
@@ -931,12 +943,17 @@ def main() -> int:
     for scan_dir in scan_dirs:
         entries, schemas = catalog_directory(scan_dir, workspace, args.domain)
         all_entries.extend(entries)
-        all_schemas.update(schemas)
+        # First-wins to match the entry dedupe below: the sidecar is written
+        # from all_schemas, the catalog from deduped, so a twice-minted URN
+        # must keep the same winner on both sides or the invoke assert trips.
+        for ident, schema in schemas.items():
+            all_schemas.setdefault(ident, schema)
 
     # Appended, not prepended: existing catalogs keep their entry order, so a
     # re-catalogize diff on a live station is a pure append.
     all_entries.extend(project_entries)
-    all_schemas.update(project_schemas)
+    for ident, schema in project_schemas.items():
+        all_schemas.setdefault(ident, schema)
 
     # Deduplicate by identifier. First wins, unchanged - but say so: two
     # sources that slug to one URN ("my tool.py" and "my_tool.py" both
@@ -957,6 +974,25 @@ def main() -> int:
             continue
         seen[ident] = entry
         deduped.append(entry)
+
+    # Whole-output invariant gate (two contracts, one pass). The catalog is
+    # written from deduped (first-wins) and the sidecar from all_schemas, so:
+    #  (1) no minted URN may carry an empty/"."/".." section - a declared name
+    #      like ".." is dropped at its door, never minted; and
+    #  (2) every entry's sidecar schema must carry the same invoke as the entry.
+    # Covers lanes that do not exist yet. Fail-closed: neither file is written.
+    for entry in deduped:
+        ident = entry["identifier"]
+        for section in ident.split(":"):
+            assert section not in {"", ".", ".."}, (
+                f"identifier {ident} carries a bare {section!r} segment"
+            )
+        schema = all_schemas.get(ident)
+        assert schema is not None, f"sidecar missing schema for {ident}"
+        assert schema["invoke"] == entry["metadata"]["invoke"], (
+            f"sidecar/entry invoke divergence for {ident}: "
+            f"sidecar={schema['invoke']!r} entry={entry['metadata']['invoke']!r}"
+        )
 
     output_path = Path(args.output)
     if not output_path.is_absolute():
