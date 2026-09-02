@@ -12,7 +12,7 @@ static manifest at `/.well-known/ard.json`, a dynamic `POST /search`,
 `GET /agents` and `POST /explore` facet aggregation, or over stdio as an MCP
 front. `python3 selfcheck.py` asserts the pipeline end-to-end, and
 `.gitlab-ci.yml` runs it plus the official conformance CLI
-(`ards-project/ard-spec`) on every push where runner quota allows.
+(`ards-project/ard-spec`) on every push.
 
 ARD is the discovery layer that sits in front of MCP (tools), Skills
 (instructions), and A2A (agents). It answers one question: *"what capability
@@ -252,6 +252,11 @@ is also served over stdio — no server to start, no port, no token:
 
 Installed through pipx, the same front is `"command": "ard-mcp"` with no
 path to keep in sync.
+
+Mounted as a plugin (Hermes reads `mcp.json` from the plugin root), `command`
+must be a bare executable or `./`-relative: `${PLUGIN_ROOT}` expands in
+`args`/`cwd`/`env`, never in `command`. The form that resolves from the plugin
+root is `./bin/ard-mcp`.
 
 Two tools, the same discover → inspect → run contract:
 

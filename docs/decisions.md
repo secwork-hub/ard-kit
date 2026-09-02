@@ -195,8 +195,9 @@ the call site that stopped passing the argument.
 
 ## How changes are accepted
 
-A green pipeline is not the gate for most work - the project has run out of
-CI minutes and jobs then failed without a trace. It is narrowed, not waived:
+A green pipeline is not the gate for most work - the check that decides is not
+one the landing environment can reproduce, and CI has run out of minutes
+before, failing jobs without a trace. It is narrowed, not waived:
 the pinned `conformance-test` job cannot be reproduced in the landing
 environment (network downloads are forbidden there), so it alone is waited
 for, and only on a gate-branch pushed for that one check. Everything else
@@ -226,7 +227,10 @@ by the 0.15.7 release, whose bump, docs and fix commits landed with no merge
 commit between them, so the rule is asserted here rather than remembered.
 Landed by `git merge --ff-only` and a push, never the platform merge button:
 `merge_method` is `merge`, so the button would write a two-parent commit; the
-rule is a lander convention, not platform-enforced.
+rule is a lander convention, not platform-enforced. An MR and its gate-branch
+are for changes that must wait on the pinned conformance check - logic and
+extraction. A pure bump or a docs-only edit cannot fail it, so it lands by a
+direct ff-push to `main` (both remotes, single-parent), the MR trail optional.
 
 **A pure bump does not wait for the pipeline.** It rides no gate-branch: a
 logic-free carrier bump cannot fail the pinned-conformance job, and the
@@ -264,6 +268,14 @@ upgrade", so the install is `--force`. Read the version with
 cwd holding a stale `*.egg-info` reports that instead - and grep the shipped
 fix markers in the installed tree, because metadata alone does not prove the
 code moved.
+
+**A bump with no tracked payload is not a release - not tagged, not
+published.** Precedent 0.15.8: the version moved in all three carriers, but
+the only functional change - the Hermes-compatible `command` form - sat in the
+gitignored root `mcp.json`, so no tracked payload rode the bump. `v0.15.8` was
+never tagged and 0.15.8 never reached PyPI. Bump the carriers only when a
+tracked payload rides with them; a version spent as a signal to a local tool is
+a spent public contract, not a release.
 
 ## Known trade-offs
 
