@@ -53,6 +53,42 @@ keys.
 segments that start with `_` would reject a correct URN: the lie to catch is
 segment *count*, not segment spelling.
 
+**The sidecar and the catalog agree on every identifier, checked once over the
+whole output.** `main()` writes the catalog from `deduped` (first-wins) but the
+`.inspect.json` sidecar from `all_schemas`, so a twice-minted URN - "my tool.py"
+and "my_tool.py" both slug to `scripts:my_tool` - used to pair the winner's entry
+with the loser's schema and ship two different `invoke` strings for one id. Every
+schema write site is now `setdefault` and both cross-lane merges are first-wins,
+so the same winner survives on both sides. The acceptance is one assert over the
+whole output, not a per-lane convention: after the dedupe and before either file
+is written, every catalog id must have a sidecar schema whose `invoke` equals the
+entry's `metadata.invoke`, and no id may carry a bare `""`/`.`/`..` `:`-section.
+It fails closed - a divergence publishes neither file - and it covers lanes that
+do not exist yet: a new lane that mints a taken URN with a different invoke
+reddens the assert without anyone remembering the rule.
+
+**A `[project.scripts]` name is not slug-safe on charset alone.** `_TOML_KEY`
+admits `.`, so a bare `..` key parsed cleanly and minted `urn:air:<host>:cli:..`
+- an Escape claiming a location outside the scan root. The pyproject door now
+runs `_declared_segment(command)` and skips the entry when it flattens to
+empty/`.`/`..`, the guard the `mcpServers` and object-`bin` doors already had;
+the bare-section contract in the whole-output assert is its backstop. `_TOML_KEY`
+never admits `/`, so for an honest key the flatten is identity and nothing
+changes (`hybtool` still mints `cli:hybtool`). A comment that justified the
+missing check by claiming `_TOML_KEY` "happens to constrain to exactly the
+slug-safe set" was false and is gone in the same change - a wrong comment
+defending an absent guard outlives the guard's absence.
+
+**`_declared_segment` splits on `/` only - `[F1] → skipped: platform-conditional,
+add when a Windows-separator gate exists`.** On POSIX a backslash in a declared
+name is an ordinary character, so `a\b` is one faithful segment minting `cli:a_b`.
+Splitting on `\` too - the proposed platform-divergence fix - would mint `cli:b`:
+a shorter, wrong tail, one lie traded for another. The divergence is real only
+where `Path` treats `\` as a separator (Windows), and this tree runs on POSIX;
+the docstring carries the rule so a fourth door or a Windows port re-reads it
+instead of "fixing" the split. Revisit only beside a real Windows-separator gate,
+never as a standalone edit to the split.
+
 ## Extraction boundary
 
 The JavaScript lane declares, it does not analyse:
@@ -98,6 +134,19 @@ state the window has to mean something in. That was !25, closed as superseded
 rather than merged. If a client ever needs to *know* the corpus moved rather
 than merely survive it, the honest shape is an advisory field on the response,
 not a fingerprint that retires cursors and not a second read.
+
+**The live cursor binding is the query, not the catalog bytes.** What is
+rejected above is a fingerprint over the *catalog file*; the cursor that ships is
+bound to the *query* that minted it. `query_fingerprint(text, type_filter)` is a
+16-hex sha256 of the query, stamped into the token as `q` (`_page_token_encode`),
+and `_page_token_decode` returns `None` - the existing 400 - when a token's `q`
+does not match the query it is presented to, because a cursor replayed against a
+different text or filter would page through a different result set. That binding
+is to the query's identity, so it survives catalog regeneration exactly like the
+seek key; it is not a claim that the corpus is unchanged. There is no
+`catalog_fingerprint` in the tree - the epitaph is "the catalog-byte binding was
+replaced by the seek cursor, and the query binding is live", not "the cursor is
+unbound" and not "one fingerprint covers every surface".
 
 **`_PAGE_TOKEN_VERSION` tracks the token layout, not its contents.** The layout
 went from an offset to a two-part key, so the version is 2 and a v1 token still
