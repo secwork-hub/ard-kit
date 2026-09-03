@@ -38,8 +38,10 @@ The manifest also advertises this registry itself
 as an application/ai-registry+json entry so peers can discover its search URL.
 
 
-ponytail: scorer is naive token overlap, O(n) per query — fine up to thousands
-of entries; upgrade path is an inverted index or embeddings.
+ponytail: scorer is stem-folded token overlap, O(n) per query — fine up to
+thousands of entries. The fold is not a real stemmer (certificates/certs,
+enumerate/enum stay distinct). Upgrade path: Porter/Snowball fold, an inverted
+index, or embeddings.
 
 Usage:
     python3 -m ard_kit.registry --catalog ai-catalog.json --host 127.0.0.1 \
@@ -69,8 +71,27 @@ _TOKEN = re.compile(r"[a-z0-9]+")
 _STOPWORDS = frozenset("a an and for of on the to with".split())
 
 
+def _fold(t: str) -> str:
+    """Naive plural/verb-suffix fold so query and entry stems meet:
+    subdomains->subdomain, cves->cve, prices->price, boxes->box,
+    queries->query. Short acronyms (tls, dns, ips) and ss/us/is endings are
+    left alone. ponytail: not a real stemmer — certificates/certs and
+    enumerate/enum stay distinct; upgrade is Porter/Snowball."""
+    if t.endswith("ies") and len(t) > 3:
+        return t[:-3] + "y"
+    if t.endswith(("ses", "xes", "zes", "ches", "shes")) and len(t) > 4:
+        return t[:-2]
+    if t.endswith("s") and not t.endswith(("ss", "us", "is")) and len(t) > 3:
+        return t[:-1]
+    return t
+
+
 def _tokens(text: str) -> set[str]:
-    return {t for t in _TOKEN.findall(text.lower()) if t not in _STOPWORDS}
+    return {
+        _fold(t)
+        for t in _TOKEN.findall(text.lower())
+        if t not in _STOPWORDS
+    }
 
 
 def score_entry(entry: dict[str, Any], query_tokens: set[str]) -> float:
