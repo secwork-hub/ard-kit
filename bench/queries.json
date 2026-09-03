@@ -25,7 +25,7 @@
   {"q": "read telegram messages from a chat", "gold": [".agents/skills/telegram-mcp-telethon/SKILL.md"]},
   {"q": "run full osint recon on a domain", "gold": [".agents/skills/osint-autopilot/SKILL.md", ".agents/skills/osint-methodology/SKILL.md"]},
 
-  {"lane": "mcp", "q": "control the stealth browser over cdp", "gold": ["mcp:cloakbrowser"]},
+  {"lane": "mcp", "q": "delegate a long multi step pentest task", "gold": ["mcp:openspace"]},
   {"lane": "mcp", "q": "read a javascript heavy page with an anti-detect browser", "gold": ["mcp:camoufox-research"]},
   {"lane": "mcp", "q": "auto solve a captcha on a page", "gold": ["mcp:captcha-solver"]},
   {"lane": "mcp", "q": "search a username across social networks", "gold": ["mcp:mcp-maigret"]},

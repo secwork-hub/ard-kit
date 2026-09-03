@@ -214,11 +214,11 @@ def selfcheck() -> int:
     assert _tool_key(".agents/skills/osint-autopilot/scripts/recon_pipeline.sh") == \
         ".agents/skills/osint-autopilot"
     # all 19 cards report metadata.path == .mcp.json; keying by path would merge them
-    card = {"type": "application/mcp-server-card+json", "displayName": "cloakbrowser",
+    card = {"type": "application/mcp-server-card+json", "displayName": "web-check-mcp",
             "metadata": {"path": "/repo/.mcp.json"}}
     script = {"type": "application/vnd.ard-kit.script+json", "displayName": "x",
               "metadata": {"path": "scripts/x.py"}}
-    assert _entry_key(card) == "mcp:cloakbrowser"
+    assert _entry_key(card) == "mcp:web-check-mcp"
     assert _entry_key(script) == "scripts/x.py"
     assert _entry_key(card) != _entry_key({**card, "displayName": "openspace"})
     assert _rank_of(["a", "b", "c"], {"c"}) == 3
