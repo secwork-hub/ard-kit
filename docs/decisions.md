@@ -354,6 +354,31 @@ published even if a real payload lands later.
   (`entries`); it rides the next release rather than spending a version number
   on a print string, and until then the line is not a machine-readable count of
   any one kind.
+- An MCP server card carries only what a manifest holds: the server's name and
+  its transport. The description is the generated `MCP server <name> (<type>).`
+  and the tags are the name split on `-`, so a card is found by searching for
+  the server, not for what the server does. The tool names live in the host's
+  own description cache, which is host-specific, is written after connect, and
+  is not a manifest - reading it would be extraction from a place this package
+  does not own. Measured against the station catalog (1457 entries, 19 cards):
+  twelve capability-phrased queries with the server name withheld put `0` of 12
+  cards in the top 10 and 2 of 12 in the top 20, both at rank 13. A card is a
+  pointer - this server exists, here is how to start it, here is whether it is
+  switched off - not a capability record, and capability discovery still runs
+  through the script and skill lanes. The `type` filter is not the gap:
+  `application/mcp-server-card+json` returns all 19 cards when the text matches
+  them and correctly returns none when it does not, the filter being an exact
+  string match applied on top of scoring rather than instead of it.
+- The MCP front reads the catalog and its inspect sidecar from disk on every
+  call, inside `call_tool`, instead of holding the parsed catalog in the server
+  process. A recatalogize therefore reaches an already-mounted server with no
+  host restart - verified live, a server started before the catalog was
+  rewritten serving the rewritten entries on the next call. The cost is one
+  read per call of a ~1.8 MB file against a scorer already linear in the same
+  entries. It also moves the failure: a corrupt or half-written catalog
+  surfaces as `catalog unreadable` on the next call rather than at startup,
+  which is the right place for it, since the file belongs to whatever
+  regenerates it and not to the server serving it.
 
 ## Not doing
 
@@ -362,5 +387,6 @@ Postgres, access policies, and a public hosted registry. Those are the
 territory of the large registries and of OpenARD; the value here is turning a
 folder that already works into a valid catalog. Also out: parsing JS argument
 libraries, npm `scripts` and workspaces, a hand-rolled parser for any format
-that the standard library already reads, and merging two manifests in one
-workspace.
+that the standard library already reads, merging two manifests in one
+workspace, and reading a host's post-connect description cache to put tool
+names into a server card.
