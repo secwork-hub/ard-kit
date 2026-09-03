@@ -1,9 +1,18 @@
 #!/usr/bin/env python3
 """ard-kit retrieval benchmark: registry /search vs a ripgrep full-text baseline.
 
-Both arms search the SAME corpus the registry indexes (scripts/ + .agents/skills/)
-and are scored against hand-labeled gold tools (queries.json) with P@1 / P@5 /
-MRR, plus the candidate pile each arm forces the agent to sift.
+Both arms search the SAME corpus the registry indexes (CORPUS below must mirror
+the --dir flags in scripts/systemd/ard-registry.service) and are scored against
+hand-labeled gold tools (queries.json) with P@1 / P@5 / MRR, plus the candidate
+pile each arm forces the agent to sift.
+
+Queries are reported in two lanes. "tool" (the default) asks for a script or a
+skill; "mcp" asks for a capability whose right answer is an MCP server card.
+The lanes are scored separately because the card lane is structurally different:
+every card shares one metadata.path (.mcp.json), so cards key by displayName,
+and the ripgrep arm cannot surface a card at all -- .mcp.json holds no prose, so
+grep of the corpus can only ever return a wrapper skill. Splitting the lanes
+keeps the tool-lane headline comparable across runs instead of diluting it.
 
 The question this answers: does querying ard-kit actually beat an agent's default
 "just grep for it" discovery — and where does the lexical scorer fall down.
@@ -33,19 +42,47 @@ ROOT = HERE.parent.parent.parent                      # repo root
 QUERIES = HERE / "queries.json"
 REG = os.environ.get("ARD_BENCH_REGISTRY", "http://127.0.0.1:8390")
 TOKEN_ENV = Path("~/.config/secrets/ard-registry.env").expanduser()
-CORPUS = ["scripts", ".agents/skills"]                # what the registry indexes
+# What the registry indexes: mirror of the --dir flags in the ard-registry unit
+# plus the repo-root .mcp.json it always reads for server cards.
+CORPUS = ["scripts", ".agents/skills",
+          "tools/compound-engineering-plugin/skills",
+          ".hermes/profiles/redops/skills/redops",
+          ".hermes/skills/security/openspace-pentest",
+          "products/web-check-mcp/skills/security/web-check-mcp",
+          ".mcp.json"]
 PAGE = 20                                             # depth we rank / compute P@5 within
+LANES = ("tool", "mcp")                               # reporting order
+CARD_KEY = "mcp:"                                     # gold prefix for a server card
 
 _TOKEN = re.compile(r"[a-z0-9]+")
 _STOP = frozenset("a an and for of on the to with".split())   # mirrors registry.py
 
 
 def _tool_key(path: str) -> str:
-    """Collapse a file path to its tool identity (a whole skill dir is one tool)."""
-    parts = path.strip().split("/")
-    if len(parts) >= 3 and parts[0] == ".agents" and parts[1] == "skills":
-        return "/".join(parts[:3])
-    return path.strip()
+    """Collapse a file path to its tool identity.
+
+    A skill dir is ONE tool: its SKILL.md and the scripts/references bundled
+    beside it all key to the dir, so a gold label for the skill matches
+    whichever of its files the registry surfaced. Detected by walking up to the
+    nearest ancestor holding a SKILL.md rather than by hardcoding .agents/skills,
+    because the registry now scans five skill roots.
+    """
+    p = Path(path.strip())
+    for d in (p, *p.parents):
+        if (ROOT / d / "SKILL.md").is_file():
+            return d.as_posix()
+    return p.as_posix()
+
+
+def _entry_key(entry: dict) -> str:
+    """Tool identity of a catalog entry.
+
+    Cards all report metadata.path == .mcp.json, so keying them by path would
+    collapse 19 servers into one tool; key by displayName instead.
+    """
+    if "mcp-server-card" in entry.get("type", ""):
+        return CARD_KEY + entry.get("displayName", "")
+    return _tool_key(entry.get("metadata", {}).get("path", ""))
 
 
 def _tokens(text: str) -> list[str]:
@@ -69,7 +106,7 @@ def arm_ardkit(query: str, tok: str) -> tuple[list[str], int]:
         data = json.load(r)
     keys: list[str] = []
     for e in data.get("results", []):
-        k = _tool_key(e.get("metadata", {}).get("path", ""))
+        k = _entry_key(e)
         if k and k not in keys:
             keys.append(k)
     return keys, int(data.get("totalResults", len(keys)))
@@ -104,52 +141,86 @@ def _metrics(rank: int) -> tuple[int, int, float]:
             (1.0 / rank) if rank else 0.0)
 
 
+def _blank() -> tuple[dict, dict]:
+    """Per-lane accumulators: metrics [p1, p5, rr, not-found] and candidate piles."""
+    return ({lane: {"ard": [0, 0, 0.0, 0], "rg": [0, 0, 0.0, 0]} for lane in LANES},
+            {lane: {"ard": [], "rg": []} for lane in LANES})
+
+
+def _report(agg: dict, cand: dict, lane: str, n: int) -> tuple[float, float]:
+    """Print one lane's aggregate; return its (ard MRR, rg MRR)."""
+    print(f"\n=== {lane} lane: aggregate over {n} labeled intent queries ===")
+    for key, label in (("ard", "ard-kit /search"), ("rg", "ripgrep baseline")):
+        p1, p5, rr, nf = agg[lane][key]
+        med = statistics.median(cand[lane][key]) if cand[lane][key] else 0
+        print(f"{label:<18} P@1={p1/n:.2f}  P@5={p5/n:.2f}  MRR={rr/n:.3f}  "
+              f"not-found={nf}/{n}  median-candidates={med:.0f}")
+    return agg[lane]["ard"][2] / n, agg[lane]["rg"][2] / n
+
+
 def run() -> int:
     qs = json.loads(QUERIES.read_text())
     tok = _bearer()
     rows = []
-    agg = {"ard": [0, 0, 0.0, 0], "rg": [0, 0, 0.0, 0]}   # p1, p5, rr, not-found
-    cand = {"ard": [], "rg": []}
+    agg, cand = _blank()
+    counts = dict.fromkeys(LANES, 0)
     for item in qs:
         q = item["q"]
+        lane = item.get("lane", "tool")
+        if lane not in counts:
+            raise SystemExit(f"{QUERIES.name}: unknown lane {lane!r}")
         gold = {_tool_key(g) for g in item["gold"]}
         a_keys, a_cand = arm_ardkit(q, tok)
         r_keys, r_cand = arm_ripgrep(q)
         a_rank, r_rank = _rank_of(a_keys, gold), _rank_of(r_keys, gold)
         a_m, r_m = _metrics(a_rank), _metrics(r_rank)
         for key, m, rk, c in (("ard", a_m, a_rank, a_cand), ("rg", r_m, r_rank, r_cand)):
-            agg[key][0] += m[0]; agg[key][1] += m[1]; agg[key][2] += m[2]
-            agg[key][3] += 1 if rk == 0 else 0
-            cand[key].append(c)
+            agg[lane][key][0] += m[0]; agg[lane][key][1] += m[1]
+            agg[lane][key][2] += m[2]
+            agg[lane][key][3] += 1 if rk == 0 else 0
+            cand[lane][key].append(c)
         win = "ard" if a_m[2] > r_m[2] else "rg" if r_m[2] > a_m[2] else "="
-        rows.append((q, a_rank, a_cand, r_rank, r_cand, win))
+        rows.append((lane, q, a_rank, a_cand, r_rank, r_cand, win))
+        counts[lane] += 1
 
-    W = min(max(len(r[0]) for r in rows) + 2, 54)
-    print(f"{'query':<{W}} {'ard rk/cand':>13} {'rg rk/cand':>13}  win")
-    print("-" * (W + 32))
-    for q, ar, ac, rr, rc, win in rows:
+    W = min(max(len(r[1]) for r in rows) + 2, 54)
+    print(f"{'lane':<5}{'query':<{W}} {'ard rk/cand':>13} {'rg rk/cand':>13}  win")
+    print("-" * (W + 37))
+    for lane, q, ar, ac, rr, rc, win in rows:
         a = f"{ar or '-'}/{ac}"
         g = f"{rr or '-'}/{rc}"
-        print(f"{q[:W-2]:<{W}} {a:>13} {g:>13}  {win}")
+        print(f"{lane:<5}{q[:W-2]:<{W}} {a:>13} {g:>13}  {win}")
 
-    n = len(qs)
-    print(f"\n=== aggregate over {n} labeled intent queries ===")
-    for key, label in (("ard", "ard-kit /search"), ("rg", "ripgrep baseline")):
-        p1, p5, rr, nf = agg[key]
-        med = statistics.median(cand[key])
-        print(f"{label:<18} P@1={p1/n:.2f}  P@5={p5/n:.2f}  MRR={rr/n:.3f}  "
-              f"not-found={nf}/{n}  median-candidates={med:.0f}")
-    a_mrr, r_mrr = agg["ard"][2] / n, agg["rg"][2] / n
-    verdict = ("ard-kit ranks the right tool higher" if a_mrr > r_mrr
-               else "ripgrep ranks the right tool higher" if r_mrr > a_mrr
-               else "dead heat on rank")
-    print(f"\nMRR {a_mrr:.3f} (ard) vs {r_mrr:.3f} (rg): {verdict}.")
+    mrrs = []
+    for lane in LANES:
+        if counts[lane]:
+            mrrs.append((lane, *_report(agg, cand, lane, counts[lane])))
+    print()
+    for lane, a_mrr, r_mrr in mrrs:
+        verdict = ("ard-kit ranks the right tool higher" if a_mrr > r_mrr
+                   else "ripgrep ranks the right tool higher" if r_mrr > a_mrr
+                   else "dead heat on rank")
+        print(f"{lane} lane MRR {a_mrr:.3f} (ard) vs {r_mrr:.3f} (rg): {verdict}.")
     return 0
 
 
 def selfcheck() -> int:
     assert _tool_key(".agents/skills/jwt-attack/SKILL.md") == ".agents/skills/jwt-attack"
     assert _tool_key("scripts/ops/jwt_analyzer.py") == "scripts/ops/jwt_analyzer.py"
+    # collapse is not .agents/skills-specific: the registry scans five skill roots
+    assert _tool_key("tools/compound-engineering-plugin/skills/ce-debug/SKILL.md") == \
+        "tools/compound-engineering-plugin/skills/ce-debug"
+    # a script bundled inside a skill dir is the same tool as that skill
+    assert _tool_key(".agents/skills/osint-autopilot/scripts/recon_pipeline.sh") == \
+        ".agents/skills/osint-autopilot"
+    # all 19 cards report metadata.path == .mcp.json; keying by path would merge them
+    card = {"type": "application/mcp-server-card+json", "displayName": "cloakbrowser",
+            "metadata": {"path": "/repo/.mcp.json"}}
+    script = {"type": "application/vnd.ard-kit.script+json", "displayName": "x",
+              "metadata": {"path": "scripts/x.py"}}
+    assert _entry_key(card) == "mcp:cloakbrowser"
+    assert _entry_key(script) == "scripts/x.py"
+    assert _entry_key(card) != _entry_key({**card, "displayName": "openspace"})
     assert _rank_of(["a", "b", "c"], {"c"}) == 3
     assert _rank_of(["a", "b"], {"z"}) == 0
     assert _metrics(1) == (1, 1, 1.0)

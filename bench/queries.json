@@ -23,5 +23,18 @@
   {"q": "fuzz web directories with ffuf and seclists", "gold": [".agents/skills/deep-web-fuzzer/SKILL.md"]},
   {"q": "analyze a memory dump for malware", "gold": [".agents/skills/memory-forensics/SKILL.md"]},
   {"q": "read telegram messages from a chat", "gold": [".agents/skills/telegram-mcp-telethon/SKILL.md"]},
-  {"q": "run full osint recon on a domain", "gold": [".agents/skills/osint-autopilot/SKILL.md", ".agents/skills/osint-methodology/SKILL.md"]}
+  {"q": "run full osint recon on a domain", "gold": [".agents/skills/osint-autopilot/SKILL.md", ".agents/skills/osint-methodology/SKILL.md"]},
+
+  {"lane": "mcp", "q": "control the stealth browser over cdp", "gold": ["mcp:cloakbrowser"]},
+  {"lane": "mcp", "q": "read a javascript heavy page with an anti-detect browser", "gold": ["mcp:camoufox-research"]},
+  {"lane": "mcp", "q": "auto solve a captcha on a page", "gold": ["mcp:captcha-solver"]},
+  {"lane": "mcp", "q": "search a username across social networks", "gold": ["mcp:mcp-maigret"]},
+  {"lane": "mcp", "q": "generate typosquat and homograph domain variants", "gold": ["mcp:mcp-dnstwist"]},
+  {"lane": "mcp", "q": "run nuclei ffuf and httpx scans", "gold": ["mcp:red-tools-mcp"]},
+  {"lane": "mcp", "q": "check ssl dns headers and whois for a url", "gold": ["mcp:web-check-mcp"]},
+  {"lane": "mcp", "q": "read gmail messages over an api", "gold": ["mcp:gmail-mcp"]},
+  {"lane": "mcp", "q": "analyze a memory dump with volatility", "gold": ["mcp:volatility-mcp"]},
+  {"lane": "mcp", "q": "free web search without opening a browser", "gold": ["mcp:zai-search"]},
+  {"lane": "mcp", "q": "shodan style banner queries over local recon data", "gold": ["mcp:openindex-mcp"]},
+  {"lane": "mcp", "q": "store and search persistent agent memories", "gold": ["mcp:tencentdb-mcp"]}
 ]
