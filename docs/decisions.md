@@ -305,7 +305,11 @@ before `twine`.** Never a `dist/*` glob: `DeleteFile` has reported success on
 a stale prior-version sdist+wheel while the files persisted, and a glob would
 have shipped them. PyPI is append-only, so a wrong upload is retracted only by
 yank - the guard belongs before the upload, `dist/` holding exactly this
-version's sdist and wheel.
+version's sdist and wheel. Reproduced again on 0.16.0: the delete of a stale
+wheel reported success and the file was still on disk at the next `ls`. The
+cleanup that works is `mv` out of `dist/` into an untracked place outside the
+repo, then `ls` - a delete that reports success proves nothing, and a
+`dist-archive/` inside the repo is untracked noise on a pure-bump commit.
 
 **Install-verify: poll, then `--refresh`, then force-install, then read the
 version from the tool venv's own python at a neutral cwd.** The index can
@@ -316,7 +320,9 @@ upgrade", so the install is `--force`. Read the version with
 `importlib.metadata` from the venv's own interpreter run outside the repo - a
 cwd holding a stale `*.egg-info` reports that instead - and grep the shipped
 fix markers in the installed tree, because metadata alone does not prove the
-code moved.
+code moved. For an extraction change the markers are not enough on their own:
+run the *installed* CLI over a workspace that only the new lane can reach (a
+root `.mcp.json` and nothing else, for 0.16.0) and read the entries it emits.
 
 **A bump with no tracked payload is not a release - not tagged, not
 published.** Precedent 0.15.8: the version moved in all three carriers, but
@@ -340,6 +346,14 @@ published even if a real payload lands later.
 - `specVersion` is hardcoded `"1.0"` while the spec document reads v0.91.
   These are different numbers: the schema declares `specVersion` as
   `enum: ["1.0"]`. The hardcode is correct.
+- The closing summary line reads `Cataloged N scripts from M directories`
+  whatever the entries actually are, so a root-config-only workspace prints
+  `Cataloged 3 scripts from 0 directories` for three MCP cards (seen on the
+  0.16.0 install-verify). The catalog has never held only scripts - the skill
+  lane predates this - so the word is wrong, not new. One word to fix
+  (`entries`); it rides the next release rather than spending a version number
+  on a print string, and until then the line is not a machine-readable count of
+  any one kind.
 
 ## Not doing
 
