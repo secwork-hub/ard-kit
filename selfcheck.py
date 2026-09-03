@@ -399,9 +399,16 @@ def main() -> int:
         wx = by_id["urn:air:localhost:mcp:scripts:weather"]
         assert wx["type"] == "application/mcp-server-card+json", wx
         assert wx["metadata"]["invoke"] == "python3 -m weather_server", wx
+        # an absent `disabled` key reads as False, not as missing: the flag is
+        # the card's promise about callability, so it is always there to read
+        assert wx["metadata"]["disabled"] is False, wx
         wc = by_id["urn:air:localhost:mcp:scripts:web-check"]
         assert wc["url"] == "http://127.0.0.1:9100/mcp", wc
         assert wc["description"] == "MCP server web-check (http).", wc
+        # an http-only server has no command, so its invoke is the url and
+        # not shlex.quote("")'s "''" - the same contract 2d asserts through
+        # the root lane, held here at the rglob door.
+        assert wc["metadata"]["invoke"] == "http://127.0.0.1:9100/mcp", wc
         # non-list args doesn't char-iterate into a garbage invoke
         wd = by_id["urn:air:localhost:mcp:scripts:weird"]
         assert wd["metadata"]["invoke"] == "uvx", wd
@@ -511,6 +518,95 @@ def main() -> int:
         )
         assert r.returncode == 1, r.stdout
         assert "no scan directories found" in r.stderr, r.stderr
+
+        # 2d. root client config: a workspace .mcp.json sits ABOVE every
+        # scan_dir, so the rglob lane in catalog_directory never reaches it.
+        # Without the root lane a station's declared servers are invisible to
+        # the very catalog meant to tell the agent which of them to mount.
+        mcproot = root / "mcproot"
+        (mcproot / "scripts").mkdir(parents=True)
+        (mcproot / "scripts" / "helper.py").write_text(
+            '"""Helper next to a root client config."""\n'
+            + "# pad past the 100-byte junk floor so the scanner indexes it\n" * 3,
+            encoding="utf-8",
+        )
+        (mcproot / ".mcp.json").write_text(
+            json.dumps({"mcpServers": {
+                "red-tools": {
+                    "command": "python3", "args": ["-m", "red_tools"],
+                    "env": {"TOKEN": "s3cret-not-cataloged"},
+                },
+                "memory-gw": {"url": "http://127.0.0.1:8420/mcp"},
+                # declared and switched off: still a card, still discoverable,
+                # but it must not read as callable right now
+                "off-tools": {"command": "off-mcp", "disabled": True},
+            }}),
+            encoding="utf-8",
+        )
+        mout = mcproot / "ai-catalog.json"
+        r = subprocess.run(
+            [sys.executable, str(HERE / "ard_kit" / "catalogize.py"),
+             "--dir", "scripts", "--output", str(mout)],
+            cwd=mcproot, capture_output=True, text=True,
+        )
+        assert r.returncode == 0, (r.returncode, r.stderr)
+        mcat = json.loads(mout.read_text(encoding="utf-8"))
+        # scan-dir entries keep their order; root servers append to the tail
+        assert [e["identifier"] for e in mcat["entries"]] == [
+            "urn:air:localhost:script:scripts:helper",
+            "urn:air:localhost:mcp:red-tools",
+            "urn:air:localhost:mcp:memory-gw",
+            "urn:air:localhost:mcp:off-tools",
+        ], mcat["entries"]
+        by_root = {e["identifier"]: e for e in mcat["entries"]}
+        assert by_root["urn:air:localhost:mcp:red-tools"]["metadata"][
+            "invoke"
+        ] == "python3 -m red_tools", by_root
+        # the off switch is carried, not dropped: under JIT mounting a
+        # switched-off server is exactly what discovery should surface
+        assert by_root["urn:air:localhost:mcp:red-tools"]["metadata"][
+            "disabled"
+        ] is False, by_root
+        assert by_root["urn:air:localhost:mcp:off-tools"]["metadata"][
+            "disabled"
+        ] is True, by_root
+        # ...and it stays out of the searchable text, so a capability query
+        # cannot be answered by the word "disabled"
+        assert "disabled" not in by_root[
+            "urn:air:localhost:mcp:off-tools"
+        ]["description"], by_root
+        assert by_root["urn:air:localhost:mcp:memory-gw"]["url"] == (
+            "http://127.0.0.1:8420/mcp"
+        ), by_root
+        # env is where client configs keep secrets: never in the catalog
+        assert "s3cret-not-cataloged" not in json.dumps(mcat), mcat
+        msidecar = json.loads(mout.with_suffix(".inspect.json").read_text())
+        assert msidecar["urn:air:localhost:mcp:memory-gw"] == {
+            "invoke": "http://127.0.0.1:8420/mcp",
+            "description": "MCP server memory-gw (http).",
+            "arguments": [],
+        }, msidecar
+
+        # A workspace that is nothing but a client config is still
+        # catalogable - the same posture 2c gives a packaged repo with no
+        # scripts/ directory.
+        mcponly = root / "mcponly"
+        mcponly.mkdir()
+        (mcponly / ".mcp.json").write_text(
+            json.dumps({"mcpServers": {"solo": {"command": "solo-mcp"}}}),
+            encoding="utf-8",
+        )
+        solo_out = mcponly / "ai-catalog.json"
+        r = subprocess.run(
+            [sys.executable, str(HERE / "ard_kit" / "catalogize.py"),
+             "--output", str(solo_out)],
+            cwd=mcponly, capture_output=True, text=True,
+        )
+        assert r.returncode == 0, (r.returncode, r.stderr)
+        solo_cat = json.loads(solo_out.read_text(encoding="utf-8"))
+        assert [e["identifier"] for e in solo_cat["entries"]] == [
+            "urn:air:localhost:mcp:solo"
+        ], solo_cat["entries"]
 
         # 3. search (library-level, no server needed for the check)
         sys.path.insert(0, str(HERE))
@@ -1428,7 +1524,7 @@ def main() -> int:
         "selfcheck OK: catalogize -> urn:air entries (py/sh/skill/mcp) + inspect sidecar, "
         "ranking, manifest advert, explore facets, /search + /agents paging, "
         "/inspect, bearer auth, MCP front, federation, declared entry points, "
-        "package.json bin support (string, scoped, object)"
+        "package.json bin support (string, scoped, object), root .mcp.json lane"
     )
     return 0
 

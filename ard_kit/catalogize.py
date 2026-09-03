@@ -659,6 +659,103 @@ def _package_json_entries(
     return entries, schemas
 
 
+def _catalog_mcp_file(
+    filepath: Path, root: Path, domain: str
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Catalog one .mcp.json client config: one entry per mcpServers key.
+
+    env values are deliberately not cataloged — .mcp.json may carry secrets
+    there. Shared by the rglob lane in catalog_directory and the root-manifest
+    lane in main(): a repo-root .mcp.json sits above every scan_dir, so the
+    rglob never reaches it and its servers would otherwise go undiscoverable.
+    """
+    entries: list[dict[str, Any]] = []
+    schemas: dict[str, Any] = {}
+    try:
+        data = json.loads(
+            filepath.read_text(encoding="utf-8", errors="replace")
+        )
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"ard-catalogize: skipping {filepath}: {exc}", file=sys.stderr)
+        return entries, schemas
+    # Top level may be a list/scalar: .get() would raise AttributeError,
+    # which is not in the except tuple, and kill the whole scan.
+    servers = data.get("mcpServers", {}) if isinstance(data, dict) else {}
+    if not isinstance(servers, dict):
+        return entries, schemas
+    for name, cfg in servers.items():
+        if not isinstance(cfg, dict):
+            continue
+        # Arbitrary JSON keys: a declared name can reach the path join
+        # carrying separators, or be a bare "." / "..", so reduce it to one
+        # honest segment or skip. The pyproject door runs the same guard -
+        # _TOML_KEY's charset also admits "." and "..", so neither lane's
+        # keys are slug-safe on charset alone.
+        flat = _declared_segment(name)
+        if not flat:
+            print(
+                f"ard-catalogize: skipping {filepath}: "
+                f"unusable server name {name!r}",
+                file=sys.stderr,
+            )
+            continue
+        mcp_args = cfg.get("args")
+        # An http-only server has no command, and shlex.quote("") is "''" —
+        # quoted, joined and stripped it survives as a two-character invoke
+        # that shadows the url in `cmd or server_url`. Skip the empty part
+        # instead of quoting it.
+        command = str(cfg.get("command", "")).strip()
+        cmd = " ".join(
+            shlex.quote(p)
+            for p in ([command] if command else [])
+            + [
+                str(a)
+                # guard: a string args value would char-iterate
+                for a in (mcp_args if isinstance(mcp_args, list) else [])
+            ]
+        ).strip()
+        server_url = str(cfg.get("url", "")).strip()
+        desc = f"MCP server {name} ({'http' if server_url else 'stdio'})."
+        # flat, not name: the identifier is the only field that turns
+        # a separator into structure. displayName, aliases and tags
+        # keep what the publisher wrote.
+        identifier = _make_identifier(
+            filepath.parent / f"{flat}.mcp", root, domain, "mcp"
+        )
+        invoke = cmd or server_url
+        entries.append({
+            "@context": "https://agenticresourcediscovery.org/context/v1",
+            "identifier": identifier,
+            "displayName": name,
+            "description": desc,
+            "type": "application/mcp-server-card+json",
+            "url": server_url or f"file://{filepath}",
+            "tags": ["mcp", *name.lower().replace("-", " ").split()][:10],
+            "aliases": [name],
+            "representativeQueries": _queries(desc, [name, f"mcp {name}"], name),
+            "metadata": {
+                "keywords": f"mcp, {name}",
+                "invoke": invoke,
+                # A client config can declare a server and switch it off. The
+                # card stays in the catalog - an agent that discovers it can
+                # ask its host to mount it, or run the invoke itself - but it
+                # must not read as callable right now. Metadata, not
+                # description: description feeds the search text, and a
+                # capability query has no business matching on "disabled".
+                "disabled": bool(cfg.get("disabled", False)),
+                "path": str(filepath),
+                "workspace": str(root),
+                "docstring": "",
+            },
+        })
+        schemas.setdefault(identifier, {
+            "invoke": invoke,
+            "description": desc,
+            "arguments": [],
+        })
+    return entries, schemas
+
+
 def catalog_directory(
     scan_dir: Path,
     root: Path,
@@ -722,8 +819,8 @@ def catalog_directory(
         })
 
     # MCP servers: .mcp.json client configs (Cursor/Claude/Qoder shape),
-    # one entry per mcpServers key. env values are deliberately not
-    # cataloged — .mcp.json may carry secrets there.
+    # one entry per mcpServers key. Repo-root .mcp.json is read in main() —
+    # it sits above every scan_dir, so this rglob never reaches it.
     for filepath in sorted(scan_dir.rglob(".mcp.json")):
         # Not _skipped(): the 100-byte junk floor is for scripts — a real
         # one-server client config is routinely ~70 bytes. JSON parsing plus
@@ -734,76 +831,10 @@ def catalog_directory(
             or any(part in SKIP_DIRS for part in filepath.parts)
         ):
             continue
-        try:
-            data = json.loads(
-                filepath.read_text(encoding="utf-8", errors="replace")
-            )
-        except (OSError, json.JSONDecodeError) as exc:
-            print(f"ard-catalogize: skipping {filepath}: {exc}", file=sys.stderr)
-            continue
-        # Top level may be a list/scalar: .get() would raise AttributeError,
-        # which is not in the except tuple, and kill the whole scan.
-        servers = data.get("mcpServers", {}) if isinstance(data, dict) else {}
-        if not isinstance(servers, dict):
-            continue
-        for name, cfg in servers.items():
-            if not isinstance(cfg, dict):
-                continue
-            # Arbitrary JSON keys: a declared name can reach the path join
-            # carrying separators, or be a bare "." / "..", so reduce it to one
-            # honest segment or skip. The pyproject door runs the same guard -
-            # _TOML_KEY's charset also admits "." and "..", so neither lane's
-            # keys are slug-safe on charset alone.
-            flat = _declared_segment(name)
-            if not flat:
-                print(
-                    f"ard-catalogize: skipping {filepath}: "
-                    f"unusable server name {name!r}",
-                    file=sys.stderr,
-                )
-                continue
-            mcp_args = cfg.get("args")
-            cmd = " ".join(
-                shlex.quote(str(p))
-                for p in [cfg.get("command", "")]
-                + [
-                    a
-                    # guard: a string args value would char-iterate
-                    for a in (mcp_args if isinstance(mcp_args, list) else [])
-                ]
-            ).strip()
-            server_url = str(cfg.get("url", "")).strip()
-            desc = f"MCP server {name} ({'http' if server_url else 'stdio'})."
-            # flat, not name: the identifier is the only field that turns
-            # a separator into structure. displayName, aliases and tags
-            # keep what the publisher wrote.
-            identifier = _make_identifier(
-                filepath.parent / f"{flat}.mcp", root, domain, "mcp"
-            )
-            invoke = cmd or server_url
-            entries.append({
-                "@context": "https://agenticresourcediscovery.org/context/v1",
-                "identifier": identifier,
-                "displayName": name,
-                "description": desc,
-                "type": "application/mcp-server-card+json",
-                "url": server_url or f"file://{filepath}",
-                "tags": ["mcp", *name.lower().replace("-", " ").split()][:10],
-                "aliases": [name],
-                "representativeQueries": _queries(desc, [name, f"mcp {name}"], name),
-                "metadata": {
-                    "keywords": f"mcp, {name}",
-                    "invoke": invoke,
-                    "path": str(filepath),
-                    "workspace": str(root),
-                    "docstring": "",
-                },
-            })
-            schemas.setdefault(identifier, {
-                "invoke": invoke,
-                "description": desc,
-                "arguments": [],
-            })
+        mcp_entries, mcp_schemas = _catalog_mcp_file(filepath, root, domain)
+        entries.extend(mcp_entries)
+        for ident, schema in mcp_schemas.items():
+            schemas.setdefault(ident, schema)
 
     # Agent skills: SKILL.md frontmatter; "invoked" by reading the file.
     for filepath in sorted(scan_dir.rglob("SKILL.md")):
@@ -938,7 +969,20 @@ def main() -> int:
             pkg_manifest, workspace, args.domain
         )
 
-    if not scan_dirs and not project_entries:
+    # Root .mcp.json. A client config lives at the workspace root, above
+    # every scan_dir, so the rglob lane in catalog_directory never reaches
+    # it and the servers it declares stay invisible to the very agent that
+    # asks the catalog "what can do X". Same posture as the manifests: read
+    # before the scan-dir check, appended to the tail.
+    root_mcp = workspace / ".mcp.json"
+    mcp_entries: list[dict[str, Any]] = []
+    mcp_schemas: dict[str, Any] = {}
+    if root_mcp.is_file() and not root_mcp.is_symlink():
+        mcp_entries, mcp_schemas = _catalog_mcp_file(
+            root_mcp, workspace, args.domain
+        )
+
+    if not scan_dirs and not project_entries and not mcp_entries:
         print(f"ERROR: no scan directories found under {workspace}", file=sys.stderr)
         return 1
 
@@ -958,6 +1002,9 @@ def main() -> int:
     # re-catalogize diff on a live station is a pure append.
     all_entries.extend(project_entries)
     for ident, schema in project_schemas.items():
+        all_schemas.setdefault(ident, schema)
+    all_entries.extend(mcp_entries)
+    for ident, schema in mcp_schemas.items():
         all_schemas.setdefault(ident, schema)
 
     # Deduplicate by identifier. First wins, unchanged - but say so: two
