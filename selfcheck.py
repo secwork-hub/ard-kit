@@ -36,6 +36,25 @@ def check_versions() -> str:
         assert found.group(1) == __version__, (rel, found.group(1), __version__)
     return __version__
 
+
+def check_shorten() -> None:
+    """_shorten cuts at a sentence boundary, never at an em-dash.
+
+    The station convention "<name> — <description>" keeps discovery vocabulary
+    AFTER the em-dash; truncating there dropped it (307 entries collapsed to
+    "<file>.py."). This guard fails if that regression returns.
+    """
+    sys.path.insert(0, str(HERE))
+    from ard_kit.catalogize import _shorten
+
+    # Em-dash is an appositive, not a cut point: full text kept (under 120).
+    assert _shorten("sms_verify.py — reserve a disposable phone number") == (
+        "sms_verify.py — reserve a disposable phone number"
+    )
+    # ". " is still a real sentence boundary.
+    assert _shorten("Rotate certs. Then usage notes.") == "Rotate certs."
+
+
 SAMPLES = {
     "scan_subdomains.py": (
         '"""Enumerate subdomains via passive certificate sources."""\n'
@@ -130,6 +149,7 @@ SAMPLES = {
 
 def main() -> int:
     check_versions()
+    check_shorten()
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         scripts = root / "scripts"

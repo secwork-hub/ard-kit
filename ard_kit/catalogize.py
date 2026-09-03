@@ -71,8 +71,13 @@ def _shorten(text: str) -> str:
     if not text:
         return ""
     first_line = text.split("\n")[0].strip()
-    # Truncate at first sentence boundary
-    for sep in (". ", "—", ":\n"):
+    # ponytail: cut at a real sentence boundary only. An em-dash is an
+    # appositive, not a cut point: the station convention "<file>.py — <desc>"
+    # puts discovery vocabulary AFTER the em-dash, so cutting there collapsed
+    # 307 entries to "<file>.py." (kept the name, dropped the description).
+    # ":\n" is dead (first_line has no newline) but harmless; ". " is the one
+    # live boundary. Ceiling: naive splitter, won't handle abbrevs/semicolons.
+    for sep in (". ", ":\n"):
         idx = first_line.find(sep)
         if 10 < idx < 120:
             first_line = first_line[:idx].strip() + "."
