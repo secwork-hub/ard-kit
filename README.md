@@ -258,6 +258,18 @@ must be a bare executable or `./`-relative: `${PLUGIN_ROOT}` expands in
 `args`/`cwd`/`env`, never in `command`. The form that resolves from the plugin
 root is `./bin/ard-mcp`.
 
+**Cross-platform.** The Python is stdlib-only and runs on Linux, macOS and
+Windows unchanged — only the launch form is platform-flavoured. `python3` is
+the interpreter name on Linux/macOS; on Windows it is `python` (or `py`), and
+the `-m ard_kit.mcp_server` module form is identical. The `bin/ard-*` wrappers
+are `#!/bin/sh` scripts, so they run on Linux and macOS but Windows cannot exec
+them: on Windows mount either the pipx console script (`"command": "ard-mcp"` —
+pip installs a real `ard-mcp.exe`) or the interpreter form (`"command":
+"python"`, `"args": ["-m", "ard_kit.mcp_server", ...]`, `"cwd"` at the
+checkout). macOS is POSIX and needs none of this; its one caveat is that a
+source ZIP (unlike `git clone`) drops the executable bit, so `./bin/ard-mcp`
+may want a `chmod +x bin/*` first — or run it as `sh bin/ard-mcp`.
+
 Two tools, the same discover → inspect → run contract:
 
 | Tool | Returns |
