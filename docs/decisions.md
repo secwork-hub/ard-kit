@@ -182,6 +182,24 @@ carrying it. Prose also has to be in a language the tokenizer reads:
 `_TOKEN` is `[a-z0-9]+`, so a Cyrillic description is invisible to search
 however accurate it is.
 
+**A docstring section header counts at a line start or after a sentence end,
+and its capture drops path words.** `_extract_keywords` mines `Usage:`,
+`Notes:`, `Design goals:` and `Summary:` for tags. The match was unanchored and
+case-insensitive, so the first `release notes: ...` anywhere in the prose
+hijacked the `Notes:` capture and tagged that sentence's tail instead of the
+header's list. Anchoring to `^` alone is the rejected fix: `_join_block` folds
+a `>` block with `" "`, so a header written on its own frontmatter line lands
+mid-line after folding, and line-anchoring would have dropped the genuine one
+along with the impostor. The rule is `(?:^|[.;]\s+)`, which keeps both. Words
+holding a slash or an interior dot are then dropped whole rather than stripped
+first, because `Usage:` lines are examples: `scripts/gate.py` and `draft.md`
+otherwise spend the 15-keyword cap - and so the seven usable tag slots, the
+first three being the path's own stem words - on `scripts` and `draft`. The dot
+test has to be interior, not "any dot": the header's last word carries the
+period that ended its sentence, and dropping it lost the one keyword the tail
+was worth. Stripping first is also wrong, it would have turned `./scripts` into
+a clean-looking keyword. `check_keywords()` in selfcheck.py holds these cases.
+
 ## Cursors and paging
 
 **A page cursor names the row it last delivered, not a position.**
@@ -374,14 +392,6 @@ published even if a real payload lands later.
 - `specVersion` is hardcoded `"1.0"` while the spec document reads v0.91.
   These are different numbers: the schema declares `specVersion` as
   `enum: ["1.0"]`. The hardcode is correct.
-- The closing summary line reads `Cataloged N scripts from M directories`
-  whatever the entries actually are, so a root-config-only workspace prints
-  `Cataloged 3 scripts from 0 directories` for three MCP cards (seen on the
-  0.16.0 install-verify). The catalog has never held only scripts - the skill
-  lane predates this - so the word is wrong, not new. One word to fix
-  (`entries`); it rides the next release rather than spending a version number
-  on a print string, and until then the line is not a machine-readable count of
-  any one kind.
 - Card prose is hand-maintained, so it drifts: a server gains a tool and the
   sidecar does not. Nothing detects that - the package will not spawn a server
   to compare. Measured on the station (1537 entries, all 19 cards declared):

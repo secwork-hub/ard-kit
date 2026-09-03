@@ -55,6 +55,45 @@ def check_shorten() -> None:
     assert _shorten("Rotate certs. Then usage notes.") == "Rotate certs."
 
 
+def check_keywords() -> None:
+    """_extract_keywords reads a real section header, not prose saying "notes:".
+
+    Two live regressions. An unanchored IGNORECASE match let the first
+    "release notes: ..." inside a description hijack the Notes: capture, and
+    folded YAML blocks join lines with " " so the real header lands mid-line
+    - line-anchoring the pattern would have killed the genuine one. And
+    Usage: lines carry example paths, which spent the 15-keyword cap (and
+    the seven usable tag slots) on `scripts` and `draft.md`.
+    """
+    sys.path.insert(0, str(HERE))
+    from ard_kit.catalogize import _extract_keywords
+
+    probe = Path("redops_anti_slop.py")
+    folded = (
+        "Thin pointer to the vendored snapshot, per the release notes: "
+        "Russian UTR and English STE writing. Notes: technical writing, "
+        "lint, rewrite."
+    )
+    got = _extract_keywords(folded, probe)
+    # The header after a sentence end still fires, mid-fold.
+    assert "technical" in got and "lint" in got and "rewrite" in got, got
+    # The hijacked prose must not contribute its sentence tail.
+    assert "russian" not in got and "english" not in got, got
+    # A sentence-final period is punctuation, not part of the keyword.
+    assert all(not t.endswith(".") for t in got), got
+
+    # Line-start headers keep working - MULTILINE ^ is the other branch.
+    got = _extract_keywords("Notes: prose gate for docs\n", probe)
+    assert "prose" in got and "gate" in got, got
+
+    # Example paths are dropped whole, not reduced to their fragments.
+    got = _extract_keywords("Usage: scripts/redops_anti_slop.py draft.md", probe)
+    assert "scripts" not in got and "draft.md" not in got, got
+    # A leading ./ is a path too, and stripping first would hide it.
+    got = _extract_keywords("Usage: ./scripts/gate --strict", probe)
+    assert "scripts" not in got and "gate" not in got, got
+
+
 SAMPLES = {
     "scan_subdomains.py": (
         '"""Enumerate subdomains via passive certificate sources."""\n'
@@ -175,6 +214,7 @@ SAMPLES = {
 def main() -> int:
     check_versions()
     check_shorten()
+    check_keywords()
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         scripts = root / "scripts"

@@ -185,20 +185,29 @@ def _extract_keywords(docstring: str, filepath: Path) -> list[str]:
 
     # From docstring: pick out domain terms (capitalized words, tech terms)
     if docstring:
-        # Look for "Usage:", "Notes:", section headers
+        # Look for "Usage:", "Notes:", section headers. A header counts only at
+        # a line start or after a sentence end: folded YAML blocks join lines
+        # with " ", so an unanchored match let the first "release notes: ..."
+        # in prose hijack the Notes: capture and tag the sentence tail.
         for pattern in (
-            r"Usage:\s*(.+)",
-            r"Notes:\s*(.+)",
-            r"Design goals:\s*(.+)",
-            r"Summary:\s*(.+)",
+            r"(?:^|[.;]\s+)\s*Usage:\s*(.+)",
+            r"(?:^|[.;]\s+)\s*Notes:\s*(.+)",
+            r"(?:^|[.;]\s+)\s*Design goals:\s*(.+)",
+            r"(?:^|[.;]\s+)\s*Summary:\s*(.+)",
         ):
             m = re.search(pattern, docstring, re.MULTILINE | re.IGNORECASE)
-            if m:
-                keywords.extend(
-                    w.strip(",:;")
-                    for w in m.group(1).split()
-                    if len(w.strip(",:;")) > 3
-                )
+            if not m:
+                continue
+            for word in m.group(1).split():
+                # Usage: lines carry example paths, and `scripts/gate.py` or
+                # `draft.md` would spend a tag slot on `scripts` and `draft`.
+                # An interior dot means a path or an extension; a trailing one
+                # is the sentence the header ended with, so `rewrite.` stays.
+                if "/" in word or "\\" in word or re.search(r"\.\S", word):
+                    continue
+                tok = word.strip(",:;()[]<>.")
+                if len(tok) > 3:
+                    keywords.append(tok)
 
         # Extract tech terms (words mentioning tools/protocols)
         tech_patterns = [
@@ -1150,7 +1159,7 @@ def main() -> int:
     _atomic_write_json(output_path.with_suffix(".inspect.json"), all_schemas)
 
     if not args.quiet:
-        print(f"Cataloged {len(deduped)} scripts from {len(scan_dirs)} directories")
+        print(f"Cataloged {len(deduped)} entries from {len(scan_dirs)} directories")
         print(f"Generated: {datetime.now(timezone.utc).isoformat()}")
         print(f"Scanned: {[_display_path(d, workspace) for d in scan_dirs]}")
         print(f"Output: {output_path}")
