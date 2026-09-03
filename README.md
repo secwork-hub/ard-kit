@@ -70,9 +70,25 @@ card does not read as callable right now; the flag is kept out of
 `description`, which is search text. A workspace holding nothing but a root
 client config catalogs on its own.
 
+A manifest says a server exists and how to start it, never what it does, so a
+card's description is generated — `MCP server <name> (stdio).` — and the card
+is found by the server's name. To make it findable by capability, declare prose
+in a sibling file: `.mcp.json` → `.mcp.ard.json`, keyed by the exact
+`mcpServers` key, each value `{"description": ..., "tags": [...], "aliases":
+[...]}`, every field optional and every value a plain string or list of
+strings. Declared prose replaces the generated description and feeds tags,
+aliases and representative queries; the name is always kept as an alias and
+`mcp` as a tag. A wrongly-typed field is dropped, and a missing, unreadable,
+misshapen or orphan-keyed sidecar costs one line on stderr and never the scan —
+prose is optional, so it cannot be allowed to abort the thing carrying it. Write
+it in a language the tokenizer reads (`[a-z0-9]+`).
+
 What you do not do: write metadata files, decorate your code, register an
 account, or install anything beyond the Python 3.10+ stdlib. If a tool is
-already documented for humans, it is already documented for agents.
+already documented for humans, it is already documented for agents. The card
+prose above is the one exception, and it exists because a client config is the
+one source that documents nothing for humans: it holds a name and a command, so
+there is no prose to lift and the alternative is a card nothing can find.
 
 ## Why this exists
 
@@ -88,7 +104,7 @@ spec. The original registry server code was lost in a workspace cleanup;
 
 | File | Role |
 |------|------|
-| `ard_kit/catalogize.py` | Scans directories for `.py`/`.sh` scripts (AST docstrings, argparse flags, shell header comments), `SKILL.md` agent skills (YAML frontmatter → `text/markdown; profile="urn:air:agent-skills"` entries) and `.mcp.json` MCP client configs (→ `application/mcp-server-card+json` per server; env values never cataloged). Also reads the commands a package already declares straight from the workspace manifest, with no file scan at all — `[project.scripts]` in `pyproject.toml`, `bin` in `package.json` (string form unscoped, the way npm links it into `.bin/`; object form by the name npm links each key as, sorted) — cataloged as `cli` entries. A publisher-declared name — a `bin` key, an `mcpServers` key — is cataloged as the single segment it is, never as URN path structure. A manifest, client config or skill file it cannot read or parse is skipped with one line on stderr, never a traceback: one bad workspace never costs you the scripts already collected, and when two sources collide on one identifier the dropped one is named on stderr instead of vanishing. Emits ARD entries into `ai-catalog.json` plus an `ai-catalog.inspect.json` invoke-schema sidecar. Stdlib only. |
+| `ard_kit/catalogize.py` | Scans directories for `.py`/`.sh` scripts (AST docstrings, argparse flags, shell header comments), `SKILL.md` agent skills (YAML frontmatter → `text/markdown; profile="urn:air:agent-skills"` entries) and `.mcp.json` MCP client configs (→ `application/mcp-server-card+json` per server; env values never cataloged; an optional `<manifest>.ard.json` sibling declares per-server card prose). Also reads the commands a package already declares straight from the workspace manifest, with no file scan at all — `[project.scripts]` in `pyproject.toml`, `bin` in `package.json` (string form unscoped, the way npm links it into `.bin/`; object form by the name npm links each key as, sorted) — cataloged as `cli` entries. A publisher-declared name — a `bin` key, an `mcpServers` key — is cataloged as the single segment it is, never as URN path structure. A manifest, client config or skill file it cannot read or parse is skipped with one line on stderr, never a traceback: one bad workspace never costs you the scripts already collected, and when two sources collide on one identifier the dropped one is named on stderr instead of vanishing. Emits ARD entries into `ai-catalog.json` plus an `ai-catalog.inspect.json` invoke-schema sidecar. Stdlib only. |
 | `ard_kit/registry.py` | Minimal HTTP registry: serves the manifest and `POST /search` (token-overlap ranking, `pageToken` paging), `GET /agents` (deterministic listing), `POST /explore` (facet counts over the matched set), optional `--upstreams` federation fan-out, `GET /inspect` over the sidecar, optional `--token` bearer auth. Stdlib only. |
 | `ard_kit/mcp_server.py` | MCP stdio front over the same catalog: `ard_search` (ranked summaries) and `ard_inspect` (invoke command + CLI arguments) as MCP tools, so an editor mounts a command instead of being handed a URL. Stdlib only. |
 | `selfcheck.py` | End-to-end pipeline check over a temp workspace: catalogize, ranking, schema conformance, the invoke sidecar, bearer auth, the MCP front, two-registry federation and declared entry points. New extraction contracts are pre-registered here as expected failures before the code that satisfies them exists. |

@@ -144,15 +144,43 @@ is the case discovery exists for. It lands in `metadata.disabled` because
 the result without letting a capability query be answered by the word
 "disabled". Section 2d asserts both values and that absence reads as `False`.
 
-**A client config carries no capability prose, so the description is the fixed
-`MCP server <name> (<stdio|http>).`** Honoring a publisher-declared
-`description` key was rejected as speculative: the station's per-server keys
-are only `args`, `command`, `disabled` and `env`. Measured against the live
-station catalog, a name-token query ranks its card first at score 100 while a
-capability query does not reach it - "browser automation CDP control" leaves
-`cloakbrowser` out of the top 50 - and capability discovery two-hops through
-the SKILL.md that documents the server. Writing prose onto the card by hand is
-the metadata-file posture this project exists to avoid.
+**A card's capability prose is declared in a sibling `<manifest>.ard.json`,
+because there is nothing to extract it from.** The generated description is
+still the fallback - `MCP server <name> (<stdio|http>).` - and a card with no
+prose is still found by its own name at score 100. What prose adds is the other
+direction: a capability query with the name withheld. This reverses the earlier
+stance that hand-written card prose is the metadata-file posture the project
+exists to avoid, and the reason is that the posture argument assumes there is a
+source to extract from. For scripts and skills there is (argparse, docstrings,
+frontmatter); for a client config there is not - the station's per-server keys
+are only `args`, `command`, `disabled` and `env`, and honoring a
+publisher-declared `description` key inside `.mcp.json` stays rejected as
+speculative. The one place the tool names do live is the host's post-connect
+description cache, which is host-specific, written after connect, and still out
+of bounds (see Not doing). So the choice is no capability text on a card ever,
+or a file the workspace declares.
+
+The sidecar is that file: `<manifest>.ard.json` beside the manifest
+(`.mcp.json` -> `.mcp.ard.json`), keyed by the exact `mcpServers` key, each
+value `{description?, tags?, aliases?}`, every field optional. Written into
+`.mcp.json` itself it would be wrong twice over - the host owns that file and
+rewrites it (the station's copy carries 8 `disabled` flags another agent added,
+and `env` secrets that must never be copied), and a description key there is
+not a thing any client reads. A sibling costs no CLI flag and no unit change:
+both `_catalog_mcp_file` callers glob exactly `.mcp.json`, so `with_suffix`
+cannot raise and no lane can re-ingest the sidecar as a manifest. Prose feeds
+`description` (weight 2.0), `tags` (2.0), `aliases` (2.0) and through them
+`representativeQueries` (1.5) and `metadata.keywords` - keywords are carried,
+not scored. It is capped at 500 characters like a docstring rather than run
+through `_shorten`, which caps at 120 and cuts at the first sentence: on a card
+the description is the only capability text there is. Wrongly-typed fields are
+dropped, not coerced - a list in `description` would otherwise be serialized
+into the one field the scorer reads hardest. A missing, unreadable, misshapen or
+orphan-keyed sidecar costs at most one stderr line each and never the scan,
+because prose is optional by definition and must not be able to abort the thing
+carrying it. Prose also has to be in a language the tokenizer reads:
+`_TOKEN` is `[a-z0-9]+`, so a Cyrillic description is invisible to search
+however accurate it is.
 
 ## Cursors and paging
 
@@ -354,21 +382,33 @@ published even if a real payload lands later.
   (`entries`); it rides the next release rather than spending a version number
   on a print string, and until then the line is not a machine-readable count of
   any one kind.
-- An MCP server card carries only what a manifest holds: the server's name and
-  its transport. The description is the generated `MCP server <name> (<type>).`
-  and the tags are the name split on `-`, so a card is found by searching for
-  the server, not for what the server does. The tool names live in the host's
-  own description cache, which is host-specific, is written after connect, and
-  is not a manifest - reading it would be extraction from a place this package
-  does not own. Measured against the station catalog (1457 entries, 19 cards):
-  twelve capability-phrased queries with the server name withheld put `0` of 12
-  cards in the top 10 and 2 of 12 in the top 20, both at rank 13. A card is a
-  pointer - this server exists, here is how to start it, here is whether it is
-  switched off - not a capability record, and capability discovery still runs
-  through the script and skill lanes. The `type` filter is not the gap:
-  `application/mcp-server-card+json` returns all 19 cards when the text matches
-  them and correctly returns none when it does not, the filter being an exact
-  string match applied on top of scoring rather than instead of it.
+- Card prose is hand-maintained, so it drifts: a server gains a tool and the
+  sidecar does not. Nothing detects that - the package will not spawn a server
+  to compare. Measured on the station (1537 entries, all 19 cards declared):
+  the mcp lane of the bench went from `P@1=0.00 P@5=0.00 MRR=0.012
+  not-found=10/12` to `P@1=0.92 P@5=1.00 MRR=0.958 not-found=0/12`, and the
+  tool lane paid for it, `P@1=0.76 -> 0.64`, `MRR=0.863 -> 0.793`, `P@5`
+  unchanged at 1.00. Five tool-lane queries were displaced by exactly one rank
+  and in four of the five the displacing card is a legitimate answer to the
+  intent ("solve a captcha using a vision llm" -> `captcha-solver` over the
+  skill that documents that very server; likewise telegram, volatility,
+  web-check for a DNS query). The gold labels were deliberately left alone:
+  they were written when a card could never win, and editing them in the same
+  commit that changes retrieval makes the measurement unfalsifiable. The cost
+  stays visible instead. One genuine over-match is in the pile - "run full osint
+  recon on a domain" now ranks `web-check-mcp` first, which is one check, not a
+  pipeline.
+- Declaring prose also deduped `tags`, and that touched cards with no sidecar
+  prose at all: `dict.fromkeys` around the tag list drops the duplicate `mcp`
+  token a name like `red-tools-mcp` used to produce (`['mcp','red','tools',
+  'mcp']` -> `['mcp','red','tools']`), 6 of the station's 19 cards, 10 fields
+  in the gate diff. Kept because dedupe is load-bearing once prose can collide
+  with `mcp` or with a name word, and because scoring is a set intersection, so
+  the second `mcp` was inert noise rather than signal.
+- The `type` filter is not a way around scoring: `application/mcp-server-card
+  +json` returns all 19 cards when the text matches them and correctly returns
+  none when it does not, the filter being an exact string match applied on top
+  of scoring rather than instead of it.
 - The MCP front reads the catalog and its inspect sidecar from disk on every
   call, inside `call_tool`, instead of holding the parsed catalog in the server
   process. A recatalogize therefore reaches an already-mounted server with no

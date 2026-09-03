@@ -659,6 +659,57 @@ def _package_json_entries(
     return entries, schemas
 
 
+# A card carries only what a manifest holds: the server's name and its
+# transport. The prose saying what the server DOES is declared beside the
+# manifest, never inside it - .mcp.json is written by hosts and may carry
+# secrets in env, the sidecar is a file this package owns the shape of.
+_MCP_PROSE_SUFFIX = ".ard.json"
+
+
+def _mcp_prose(filepath: Path) -> dict[str, Any]:
+    """Declared card prose from <manifest>.ard.json: {server: {description,...}}.
+
+    Fail-soft like every reader here - a missing, unreadable or misshapen
+    sidecar yields {} and the cards keep their generated description. Prose is
+    optional by definition, so it must never abort the scan that carries it.
+    """
+    sidecar = filepath.with_suffix(_MCP_PROSE_SUFFIX)
+    if not sidecar.is_file() or sidecar.is_symlink():
+        return {}
+    try:
+        data = json.loads(sidecar.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"ard-catalogize: skipping {sidecar}: {exc}", file=sys.stderr)
+        return {}
+    if not isinstance(data, dict):
+        # Same guard as the manifest: a top-level list would raise
+        # AttributeError on .get() below, outside any except tuple.
+        print(
+            f"ard-catalogize: skipping {sidecar}: top level is not an object",
+            file=sys.stderr,
+        )
+        return {}
+    return data
+
+
+def _prose_text(value: Any) -> str:
+    """A declared description, capped like a docstring; "" when not a string.
+
+    Not str(): a dict or a list in the sidecar would otherwise be serialized
+    into the one field the scorer reads at weight 2.0. Not _shorten() either -
+    that caps at 120 and cuts at the first sentence, and a card's description
+    is the only capability text the card has.
+    """
+    return value.strip()[:500] if isinstance(value, str) else ""
+
+
+def _prose_list(value: Any) -> list[str]:
+    """Declared tags/aliases: strings only, stripped, non-empty."""
+    if not isinstance(value, list):
+        return []
+    return [v.strip() for v in value if isinstance(v, str) and v.strip()]
+
+
 def _catalog_mcp_file(
     filepath: Path, root: Path, domain: str
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -668,6 +719,10 @@ def _catalog_mcp_file(
     there. Shared by the rglob lane in catalog_directory and the root-manifest
     lane in main(): a repo-root .mcp.json sits above every scan_dir, so the
     rglob never reaches it and its servers would otherwise go undiscoverable.
+
+    A sibling `<manifest>.ard.json` may declare prose per server name
+    (description / tags / aliases), which replaces the generated description
+    and feeds tags, aliases, keywords and representativeQueries with it.
     """
     entries: list[dict[str, Any]] = []
     schemas: dict[str, Any] = {}
@@ -683,6 +738,7 @@ def _catalog_mcp_file(
     servers = data.get("mcpServers", {}) if isinstance(data, dict) else {}
     if not isinstance(servers, dict):
         return entries, schemas
+    prose = _mcp_prose(filepath)
     for name, cfg in servers.items():
         if not isinstance(cfg, dict):
             continue
@@ -715,7 +771,14 @@ def _catalog_mcp_file(
             ]
         ).strip()
         server_url = str(cfg.get("url", "")).strip()
-        desc = f"MCP server {name} ({'http' if server_url else 'stdio'})."
+        # Declared prose wins; without it the card keeps the generated pointer
+        # text and stays findable only by the server's own name.
+        declared = prose.get(name)
+        declared = declared if isinstance(declared, dict) else {}
+        extra = _prose_list(declared.get("tags"))
+        desc = _prose_text(declared.get("description")) or (
+            f"MCP server {name} ({'http' if server_url else 'stdio'})."
+        )
         # flat, not name: the identifier is the only field that turns
         # a separator into structure. displayName, aliases and tags
         # keep what the publisher wrote.
@@ -730,11 +793,18 @@ def _catalog_mcp_file(
             "description": desc,
             "type": "application/mcp-server-card+json",
             "url": server_url or f"file://{filepath}",
-            "tags": ["mcp", *name.lower().replace("-", " ").split()][:10],
-            "aliases": [name],
-            "representativeQueries": _queries(desc, [name, f"mcp {name}"], name),
+            "tags": list(dict.fromkeys(
+                ["mcp", *(t.lower() for t in extra),
+                 *name.lower().replace("-", " ").split()]
+            ))[:10],
+            "aliases": list(dict.fromkeys(
+                [name, *_prose_list(declared.get("aliases"))]
+            )),
+            "representativeQueries": _queries(
+                desc, [name, f"mcp {name}", *extra], name
+            ),
             "metadata": {
-                "keywords": f"mcp, {name}",
+                "keywords": ", ".join(dict.fromkeys(["mcp", name, *extra])),
                 "invoke": invoke,
                 # A client config can declare a server and switch it off. The
                 # card stays in the catalog - an agent that discovers it can
@@ -753,6 +823,16 @@ def _catalog_mcp_file(
             "description": desc,
             "arguments": [],
         })
+    # A sidecar is hand-maintained, so its likeliest failure is a key matching
+    # no server: ignored silently, the card keeps its pointer text and the
+    # operator reads the enrichment as landed. Say so.
+    for key in prose:
+        if key not in servers:
+            print(
+                f"ard-catalogize: {filepath.with_suffix(_MCP_PROSE_SUFFIX)}: "
+                f"prose for unknown server {key!r}",
+                file=sys.stderr,
+            )
     return entries, schemas
 
 

@@ -136,11 +136,36 @@ SAMPLES = {
         "  }\n"
         "}\n"
     ),
+    # Declared card prose beside the manifest: keyed by the exact
+    # mcpServers name. `Forecast` is mixed-case on purpose - tags are
+    # lowercased, aliases and keywords are not. `weird` declares every field
+    # at the wrong type, so a coerced-through guard is visible in the entry.
+    # `no-such-server` matches no server and must cost one stderr line and
+    # nothing else. web-check gets no prose, so the generated pointer text
+    # stays covered.
+    ".mcp.ard.json": (
+        "{\n"
+        '  "weather": {\n'
+        '    "description": "Forecast and current conditions for a city.",\n'
+        '    "tags": ["Forecast", "obs"],\n'
+        '    "aliases": ["meteo"]\n'
+        "  },\n"
+        '  "weird": {\n'
+        '    "description": ["not", "a", "string"],\n'
+        '    "tags": "not-a-list",\n'
+        '    "aliases": [7, "", "  ok  ", "ok"]\n'
+        "  },\n"
+        '  "no-such-server": {"description": "orphan prose"}\n'
+        "}\n"
+    ),
     # Minimal one-server config: 69 bytes — well under the script junk
     # floor, still fully valid. Guards the .mcp.json size-floor exemption.
     "nested/.mcp.json": (
         '{"mcpServers":{"fetch":{"command":"npx","args":["-y","@mcp/fetch"]}}}'
     ),
+    # Misshapen sidecar: valid JSON, top-level list. The reader must say so
+    # and the card must keep its generated description.
+    "nested/.mcp.ard.json": "[]\n",
     # Valid JSON, wrong shape: top-level list. Yields no entries and must
     # never abort the scan.
     "bad/.mcp.json": "[]\n",
@@ -416,6 +441,33 @@ def main() -> int:
         tf = by_id["urn:air:localhost:mcp:scripts:nested:fetch"]
         assert tf["metadata"]["invoke"] == "npx -y @mcp/fetch", tf
 
+        # 2a'. prose sidecar: a card says what the manifest cannot. Weather
+        # declares prose, weird declares junk, fetch's sidecar is misshapen
+        # and web-check has none - the four paths a hand-maintained sidecar
+        # can take.
+        assert wx["description"] == (
+            "Forecast and current conditions for a city."
+        ), wx["description"]
+        assert wx["tags"] == ["mcp", "forecast", "obs", "weather"], wx["tags"]
+        assert wx["aliases"] == ["weather", "meteo"], wx["aliases"]
+        assert wx["metadata"]["keywords"] == "mcp, weather, Forecast, obs", wx
+        # prose feeds the query list too, still capped at 5 by _queries()
+        assert wx["representativeQueries"] == [
+            wx["description"], "weather", "mcp weather", "Forecast", "obs"
+        ], wx["representativeQueries"]
+        # a misshapen sidecar is skipped whole: no prose, no crash
+        assert tf["description"] == "MCP server fetch (stdio).", tf
+        # a wrongly-typed field is dropped, not coerced into the scored text:
+        # weird declares a list description, a string tags and a junky aliases
+        assert wd["description"] == "MCP server weird (stdio).", wd["description"]
+        assert wd["tags"] == ["mcp", "weird"], wd["tags"]
+        assert wd["aliases"] == ["weird", "ok"], wd["aliases"]
+        assert wd["metadata"]["keywords"] == "mcp, weird", wd
+        # an orphan key and a misshapen sidecar each cost one stderr line,
+        # and neither changes the exit code (asserted above)
+        assert "prose for unknown server 'no-such-server'" in r.stderr, r.stderr
+        assert "top level is not an object" in r.stderr, r.stderr
+
         # 2b. inspect sidecar: invoke schema from argparse add_argument calls
         sidecar = json.loads(out.with_suffix(".inspect.json").read_text())
         scan_id = "urn:air:localhost:script:scripts:scan_subdomains"
@@ -434,6 +486,11 @@ def main() -> int:
         assert sidecar["urn:air:localhost:script:scripts:rotate_certs.sh"][
             "arguments"
         ] == [], sidecar
+        # declared prose reaches the inspect sidecar too - it is the text a
+        # host shows before deciding whether to mount the server
+        assert sidecar["urn:air:localhost:mcp:scripts:weather"][
+            "description"
+        ] == wx["description"], sidecar
 
         # 2c. declared console entry points: a packaged repo publishes
         # commands, not files. Nothing in this fixture exists on disk as a
