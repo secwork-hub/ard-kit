@@ -56,6 +56,20 @@ path that does not exist yet is the publisher's problem rather than the
 catalogizer's. A workspace shipping both manifests is read as Python:
 `pyproject.toml` wins and `package.json` is not read.
 
+All three shapes also read a `.mcp.json` at the workspace root, not only the
+ones found under a scanned directory: a client config sits above `--dir
+scripts` by definition, and without it the servers a workspace declares stay
+invisible to the catalog an agent asks "which of these can do X". They become
+`urn:air:<host>:mcp:<server>` — `command` + `args` shell-quoted into `invoke`
+for a stdio server, the `url` for an http one — appended after the scanned
+entries, so re-catalogizing an existing catalog stays a pure append. `env` is
+never copied: that is where client configs keep their secrets. A `disabled:
+true` server is still cataloged — under JIT mounting a switched-off server is
+exactly what discovery should surface — and carries `metadata.disabled` so its
+card does not read as callable right now; the flag is kept out of
+`description`, which is search text. A workspace holding nothing but a root
+client config catalogs on its own.
+
 What you do not do: write metadata files, decorate your code, register an
 account, or install anything beyond the Python 3.10+ stdlib. If a tool is
 already documented for humans, it is already documented for agents.

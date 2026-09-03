@@ -106,6 +106,54 @@ The JavaScript lane declares, it does not analyse:
   precedence is documented in the README rather than resolved by merging the
   two. It still owes one line on stderr when a non-empty `bin` is dropped.
 
+The MCP client-config lane also declares rather than analyses, and one of the
+things it declares reads as a lie if it is dropped:
+
+**A root `.mcp.json` is read by `main()`, because `catalog_directory` cannot
+reach it.** The rglob door walks under a `--dir`, and a client config sits
+above every scan dir by definition, so the servers a workspace declared stayed
+invisible to the catalog an agent asks "which of these can do X". `main()`
+reads it before the "no scan directories found" check and appends its entries
+to the tail, which is what keeps re-catalogizing an existing catalog a pure
+append: the station one went 1438 -> 1457 with the prefix identical, nothing
+removed, nothing pre-existing changed, and the `.inspect.json` sidecar
+unchanged. A workspace holding nothing but a client config is catalogable on
+its own (`mcponly`, section 2d).
+
+**`env` is never copied.** Client configs keep their secrets there and the
+catalog is served over HTTP. Section 2d writes `s3cret-not-cataloged` into a
+fixture `env` and asserts it is absent from the whole catalog; the station
+audit counted 18 `env` pairs of 8+ characters, and no value and no key name of
+them reached the catalog.
+
+**An http-only server's `invoke` is its `url`, not `''`.** `shlex.quote("")` is
+the two-character string `"''"`, it survives `.strip()`, and `cmd or server_url`
+then prefers the garbage over the url. That shipped in 0.15.9 through both
+doors. Fixed once, in the shared `_catalog_mcp_file` - the empty command is
+skipped instead of quoted - and asserted from both doors on purpose, 2a at the
+rglob one (`mcp:scripts:web-check`) and 2d at the root one (`memory-gw`),
+because the fix lives in a helper neither caller owns.
+
+**`disabled` is carried in metadata, not dropped and not written into the
+description.** 8 of the station's 19 declared servers are `"disabled": true`,
+and the host's live mount set is exactly the 11 that are not. Skipping them was
+the rejected alternative: under JIT mounting a server the host has not mounted
+is the case discovery exists for. It lands in `metadata.disabled` because
+`registry.py` indexes `displayName`, `description`, `aliases`, `tags` and
+`representativeQueries` only - metadata is not search text - so the flag rides
+the result without letting a capability query be answered by the word
+"disabled". Section 2d asserts both values and that absence reads as `False`.
+
+**A client config carries no capability prose, so the description is the fixed
+`MCP server <name> (<stdio|http>).`** Honoring a publisher-declared
+`description` key was rejected as speculative: the station's per-server keys
+are only `args`, `command`, `disabled` and `env`. Measured against the live
+station catalog, a name-token query ranks its card first at score 100 while a
+capability query does not reach it - "browser automation CDP control" leaves
+`cloakbrowser` out of the top 50 - and capability discovery two-hops through
+the SKILL.md that documents the server. Writing prose onto the card by hand is
+the metadata-file posture this project exists to avoid.
+
 ## Cursors and paging
 
 **A page cursor names the row it last delivered, not a position.**
