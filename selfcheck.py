@@ -1018,12 +1018,12 @@ def main() -> int:
 
         ids_sorted = sorted(e["identifier"] for e in catalog["entries"])
         listed_all = agents()
-        assert listed_all["totalResults"] == len(ids_sorted), listed_all
-        assert [r["identifier"] for r in listed_all["results"]] == ids_sorted
+        assert listed_all["total"] == len(ids_sorted), listed_all
+        assert [r["identifier"] for r in listed_all["items"]] == ids_sorted
         # browsing carries no relevance, and indexing fields stay out of it
-        assert all("score" not in r for r in listed_all["results"]), listed_all
+        assert all("score" not in r for r in listed_all["items"]), listed_all
         assert all(
-            "representativeQueries" not in r for r in listed_all["results"]
+            "representativeQueries" not in r for r in listed_all["items"]
         ), listed_all
         # pageSize below the match count on purpose: a page that swallows
         # everything crosses no boundary and proves nothing about the cursor
@@ -1033,7 +1033,7 @@ def main() -> int:
             lpages += 1
             assert lpages < 20, "agents cursor walk did not terminate"
             body = agents(query)
-            listed.extend(r["identifier"] for r in body["results"])
+            listed.extend(r["identifier"] for r in body["items"])
             cursor = body.get("pageToken")
             if cursor is None:
                 break
@@ -1060,7 +1060,7 @@ def main() -> int:
                 tpages += 1
                 assert tpages < 60, "tie walk did not terminate"
                 body = agents(tquery)
-                walked_tied.extend(r["identifier"] for r in body["results"])
+                walked_tied.extend(r["identifier"] for r in body["items"])
                 # regenerated between pages: same entries, tied pair in the
                 # other file order
                 tied["entries"].reverse()
@@ -1082,7 +1082,7 @@ def main() -> int:
             """Page 1, regenerate the catalog under the cursor, walk the rest."""
             listing = "?pageSize=2&orderBy=" + q(order_by)
             body = agents(listing)
-            seen = [r["identifier"] for r in body["results"]]
+            seen = [r["identifier"] for r in body["items"]]
             moved = json.loads(original_catalog)
             mutate(moved["entries"])
             truth = [e["identifier"] for e in moved["entries"]]
@@ -1095,7 +1095,7 @@ def main() -> int:
                     body = agents(
                         listing + "&pageToken=" + q(body["pageToken"])
                     )
-                    seen.extend(r["identifier"] for r in body["results"])
+                    seen.extend(r["identifier"] for r in body["items"])
             finally:
                 out.write_text(original_catalog, encoding="utf-8")
             return seen, truth
@@ -1141,7 +1141,7 @@ def main() -> int:
         assert sorted(seen) == sorted(truth), seen
         # DESC flips the order; a cursor belongs to the listing that made it
         desc = agents("?pageSize=2&orderBy=" + q("displayName DESC"))
-        assert [r["displayName"] for r in desc["results"]] == sorted(
+        assert [r["displayName"] for r in desc["items"]] == sorted(
             (e["displayName"] for e in catalog["entries"]), reverse=True
         )[:2], desc
         first_listing = agents("?pageSize=2")
@@ -1151,21 +1151,25 @@ def main() -> int:
         ) == 400
         # filters: OR inside a field, AND across fields, case-insensitive name
         scripts_only = agents("?filter=" + q("type=" + script_type))
-        assert scripts_only["totalResults"] == sum(
+        assert scripts_only["total"] == sum(
             e.get("type") == script_type for e in catalog["entries"]
         ), scripts_only
         named = agents("?filter=" + q("displayName=SCAN_SUBDOM"))
-        assert named["totalResults"] == 1, named
+        assert named["total"] == 1, named
         # the skill MIME type carries inner quotes; a filter value is only
         # unquoted as a matching outer pair, else this returns a plausible 0
         skill_type = 'text/markdown; profile="urn:air:agent-skills"'
         skills_only = agents("?filter=" + q("type=" + skill_type))
-        assert skills_only["totalResults"] == sum(
+        assert skills_only["total"] == sum(
             e.get("type") == skill_type for e in catalog["entries"]
         ), skills_only
-        # a filter that matches nothing is an empty 200, not a 404
+        # a filter that matches nothing is an empty 200, not a 404. Whole-
+        # envelope equality on purpose: this is what pins the listing to the
+        # OpenAPI ListResponse (items+total) and keeps it from drifting onto
+        # the search envelope (results+totalResults), which the official
+        # conformance suite rejects as a critical error on GET /agents.
         assert agents("?filter=" + q("displayName=nomatch")) == {
-            "results": [], "totalResults": 0
+            "items": [], "total": 0
         }
         # malformed or unhonourable input is a 400, never a silent match-all
         for bad_query in (

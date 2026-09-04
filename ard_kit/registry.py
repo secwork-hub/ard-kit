@@ -12,7 +12,7 @@ the ARD spec defines:
                       local rows remain (spec 5.3.2, pageSize 1..100)
   - deterministic list: GET /agents?filter=&orderBy=&pageSize=&pageToken=
                       -> spec 5.3.4 browsing: stable order, no relevance,
-                      never federated
+                      never federated, answered as {items, total, pageToken}
   - explore:          POST /explore  {"resultType": {"facets": [{"field": ...}]}}
                       -> facet counts over the matched set (spec 5.3.3),
                       scoped to this registry; explore never federates
@@ -565,7 +565,11 @@ def list_response(
     total, page, next_key = list_agents(
         catalog, filters, order_by, page_size, after
     )
-    payload: dict[str, Any] = {"results": page, "totalResults": total}
+    # The listing envelope is the OpenAPI ListResponse: items + total. A
+    # search page carries results + totalResults instead — the two endpoints
+    # do not share one envelope, and the official conformance suite rejects
+    # /agents for the search one.
+    payload: dict[str, Any] = {"items": page, "total": total}
     if next_key is not None:
         payload["pageToken"] = _page_token_encode(next_key, fingerprint)
     return 200, payload
