@@ -1,5 +1,7 @@
 # ard-kit
 
+[![pipeline](https://gitlab.com/ameobius-ai/ard-kit/badges/main/pipeline.svg)](https://gitlab.com/ameobius-ai/ard-kit/-/pipelines)
+
 Turn what you already have into a discoverable catalog. Point it at a folder
 of scripts or at a packaged repo and it writes a valid `ai-catalog.json`:
 docstrings, argparse flags, `SKILL.md` frontmatter, `.mcp.json` servers and
