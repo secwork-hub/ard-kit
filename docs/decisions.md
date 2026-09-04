@@ -274,6 +274,37 @@ terminate`, `mcp cursor walk did not terminate`). A test on the paging function
 alone stays green through that regression: the function is still correct, it is
 the call site that stopped passing the argument.
 
+## Response envelopes
+
+**The two lanes answer in different envelopes, and neither shape is ours to
+choose.** `POST /search` returns `results` (+`referrals`, +`pageToken`);
+`GET /agents` returns `items` (+`total`, +`pageToken`). Both come from
+`spec/schemas/ard.openapi.yaml` - `SearchResponse` and `ListResponse` - and the
+prose in `spec/ard.md` names neither key, so the OpenAPI file is the only
+authority on them and guessing from the conformance CLI's assertion is how the
+second key gets left behind. `/agents` shipped the search envelope
+(`results`/`totalResults`) up to and including 0.17.0, and the official
+registry leg rejected it as a critical error - `Missing 'items' array`. The
+local gate stayed green the whole time because `selfcheck.py` asserted ard-kit's
+own keys rather than the spec's; the leg that would have caught it lived only in
+a GitHub workflow that never ran (Actions are disabled account-wide). Three
+tripwires cover it now, and only the third one is new. A missing key dies on the
+plain reads - `listed_all["total"]` raises `KeyError` before any comparison, so
+that is what a flip of the envelope actually produces, measured, not an
+`AssertionError`. The whole-envelope equality on an empty filter result,
+`== {"items": [], "total": 0}`, is the one that also fails on an *extra* key,
+which the reads cannot see: it is what pins the listing to `ListResponse` rather
+than merely to two of its field names.
+
+**`totalResults` on `/search` is an ard-kit extension, kept knowingly.**
+`SearchResponse` is `additionalProperties: false` and defines `results`,
+`referrals` and `pageToken` only, so the field is off-spec. It stays: the
+conformance CLI does not flag unknown keys on that endpoint, and it is
+load-bearing in `selfcheck.py`, `bench/bench.py`, the federation merge in
+`registry.py` and the README. Removing it is a breaking change for readers of
+`/search` and belongs in a release with a migration note, not folded into a
+conformance fix.
+
 ## Federation
 
 - `source` on a result is the address the fan-out actually reached, not the
@@ -290,9 +321,11 @@ the call site that stopped passing the argument.
 ## How changes are accepted
 
 A green pipeline is not the gate for most work - the pipeline adds exactly one
-check the landing environment cannot reproduce, the pinned conformance step;
-the rest of it is the local gate run again, and CI has run out of minutes
-before, failing jobs without a trace. It is narrowed, not waived: that step
+check the landing environment cannot reproduce, the pinned conformance step
+(both its legs now: manifest and registry, the second one ported out of the
+dead GitHub workflow); the rest of it is the local gate run again, and CI has
+run out of minutes before, failing jobs without a trace. It is narrowed, not
+waived: that step
 lives inside the single `selfcheck` job, and its network download is forbidden
 in the landing environment, so a gate-branch does not run a different job - it
 reads the same `selfcheck` result before `main` has moved. Everything else
