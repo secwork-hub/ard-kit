@@ -312,6 +312,12 @@ conformance fix.
 - Under federation, `totalResults` is the local total plus the rows a peer
   returned: a lower bound on the union, not its size. Anything else would
   require asking every peer for a count they do not have to give.
+- Peer rows are screened by `ard_kit.trust` before they merge (spec 4.5). A
+  row that verdicts SUSPECT is dropped, not annotated: a peer's `displayName`
+  and `description` reach the caller's context verbatim, so an annotated row
+  would still be an injection path. Rows with no `trustManifest` stay
+  UNVERIFIED and pass - a catalog is its own only witness. Each peer reports
+  `{base, returned, total, rejected}`, so what was withheld is visible.
 - A merged page carries no `pageToken`, and a cursor sent with
   `federation != none` is a 400. Merged peer ordering is not stable between
   requests, so a cursor over it would be a promise the server cannot keep.
@@ -470,10 +476,17 @@ published even if a real payload lands later.
 
 ## Not doing
 
-Signing (did:web, JWS, `trustManifest`, attestations), vector search,
-Postgres, access policies, and a public hosted registry. Those are the
-territory of the large registries and of OpenARD; the value here is turning a
-folder that already works into a valid catalog. Also out: parsing JS argument
+Issuing signatures: no key generation, no attestation of our own cards, no
+did:web document to publish. Verifying someone else's is in the package -
+`ard_kit/trust.py` binds a `trustManifest.identity` to the domain its URN
+claims, verifies a detached Ed25519 JWS against a JWKS, and reports VERIFIED /
+UNVERIFIED / SUSPECT / UNSUPPORTED with the worst finding winning. The
+asymmetry is deliberate: a consumer needs a verdict, an issuer needs a key
+custody story, and a station catalog that signs its own rows would only be
+proving that it can read its own file. Also out: vector search, Postgres,
+access policies, and a public hosted registry. Those are the territory of the
+large registries and of OpenARD; the value here is turning a folder that
+already works into a valid catalog. Also out: parsing JS argument
 libraries, npm `scripts` and workspaces, a hand-rolled parser for any format
 that the standard library already reads, merging two manifests in one
 workspace, and reading a host's post-connect description cache to put tool
