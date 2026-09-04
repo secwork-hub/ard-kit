@@ -49,6 +49,8 @@ CORPUS = ["scripts", ".agents/skills",
           ".hermes/profiles/redops/skills/redops",
           ".hermes/skills/security/openspace-pentest",
           "products/web-check-mcp/skills/security/web-check-mcp",
+          ".hermes/profiles/producers/scripts",
+          os.path.expanduser("~/projects/lyrics-kb"),
           ".mcp.json"]
 PAGE = 20                                             # depth we rank / compute P@5 within
 LANES = ("tool", "mcp")                               # reporting order
