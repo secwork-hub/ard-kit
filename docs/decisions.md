@@ -390,12 +390,17 @@ cleanup that works is `mv` out of `dist/` into an untracked place outside the
 repo, then `ls` - a delete that reports success proves nothing, and a
 `dist-archive/` inside the repo is untracked noise on a pure-bump commit.
 
-**Install-verify: poll, then `--refresh`, then force-install, then read the
-version from the tool venv's own python at a neutral cwd.** The index can
+**Install-verify: poll, then `uv tool upgrade <name> --reinstall`, then read
+the version from the tool venv's own python at a neutral cwd.** The index can
 serve the new version on the first poll while uv's resolver still reports "no
-version" (a stale CDN edge); `UV_NO_CACHE=1` alone does not clear it,
-`--refresh` on top does. `uv tool upgrade` may falsely report "Nothing to
-upgrade", so the install is `--force`. Read the version with
+version" (a stale CDN edge); `UV_NO_CACHE=1` alone does not clear it, a refresh
+does - and on uv 0.9.28 `--reinstall` *is* that refresh, its help reading
+"Reinstall all packages ... Implies `--refresh`". Neither `--refresh` nor
+`--force` is a flag `uv tool upgrade` accepts there: either one prints a usage
+error and changes nothing, leaving the venv on the old version while the
+metadata read below looks like a clean pass (reproduced on 0.18.0). `--reinstall`
+also forces past the false "Nothing to upgrade". Measured: `- agentic-ard-kit==0.17.0
+/ + agentic-ard-kit==0.18.0`. Read the version with
 `importlib.metadata` from the venv's own interpreter run outside the repo - a
 cwd holding a stale `*.egg-info` reports that instead - and grep the shipped
 fix markers in the installed tree, because metadata alone does not prove the
