@@ -107,9 +107,10 @@ spec. The original registry server code was lost in a workspace cleanup;
 | File | Role |
 |------|------|
 | `ard_kit/catalogize.py` | Scans directories for `.py`/`.sh` scripts (AST docstrings, argparse flags, shell header comments), `SKILL.md` agent skills (YAML frontmatter → `text/markdown; profile="urn:air:agent-skills"` entries) and `.mcp.json` MCP client configs (→ `application/mcp-server-card+json` per server; env values never cataloged; an optional `<manifest>.ard.json` sibling declares per-server card prose). Also reads the commands a package already declares straight from the workspace manifest, with no file scan at all — `[project.scripts]` in `pyproject.toml`, `bin` in `package.json` (string form unscoped, the way npm links it into `.bin/`; object form by the name npm links each key as, sorted) — cataloged as `cli` entries. A publisher-declared name — a `bin` key, an `mcpServers` key — is cataloged as the single segment it is, never as URN path structure. A manifest, client config or skill file it cannot read or parse is skipped with one line on stderr, never a traceback: one bad workspace never costs you the scripts already collected, and when two sources collide on one identifier the dropped one is named on stderr instead of vanishing. Emits ARD entries into `ai-catalog.json` plus an `ai-catalog.inspect.json` invoke-schema sidecar. Stdlib only. |
-| `ard_kit/registry.py` | Minimal HTTP registry: serves the manifest and `POST /search` (token-overlap ranking, `pageToken` paging), `GET /agents` (deterministic listing), `POST /explore` (facet counts over the matched set), optional `--upstreams` federation fan-out, `GET /inspect` over the sidecar, optional `--token` bearer auth. Stdlib only. |
-| `ard_kit/mcp_server.py` | MCP stdio front over the same catalog: `ard_search` (ranked summaries) and `ard_inspect` (invoke command + CLI arguments) as MCP tools, so an editor mounts a command instead of being handed a URL. Stdlib only. |
-| `selfcheck.py` | End-to-end pipeline check over a temp workspace: catalogize, ranking, schema conformance, the invoke sidecar, bearer auth, the MCP front, two-registry federation and declared entry points. New extraction contracts are pre-registered here as expected failures before the code that satisfies them exists. |
+| `ard_kit/registry.py` | Minimal HTTP registry: serves the manifest and `POST /search` (token-overlap ranking, `pageToken` paging), `GET /agents` (deterministic listing), `POST /explore` (facet counts over the matched set), optional `--upstreams` federation fan-out — every peer row screened, a SUSPECT one dropped and named on stderr — `GET /inspect` over the sidecar, optional `--token` bearer auth. Stdlib only. |
+| `ard_kit/mcp_server.py` | MCP stdio front over the same catalog: `ard_search` (ranked summaries), `ard_inspect` (invoke command + CLI arguments) and `ard_verify` (trust verdict) as MCP tools, so an editor mounts a command instead of being handed a URL. Stdlib only. |
+| `ard_kit/trust.py` | The verdict engine and the `ard-verify` CLI: screens an entry for injection markers, invisible characters and padded fields, checks a `trustManifest.identity` against the domain its URN claims, verifies a detached Ed25519 JWS attestation against a JWKS, and reports VERIFIED / UNVERIFIED / SUSPECT / UNSUPPORTED. Stdlib only — JWS verification uses `cryptography` when it is importable and degrades to UNSUPPORTED when it is not. |
+| `selfcheck.py` | End-to-end pipeline check over a temp workspace: catalogize, ranking, schema conformance, the invoke sidecar, bearer auth, the MCP front, two-registry federation, trust verdicts and the federation screen, and declared entry points. New extraction contracts are pre-registered here as expected failures before the code that satisfies them exists. |
 | `systemd/ard-registry.service` | Unit template for running the registry as a user service. |
 
 No dependencies beyond Python 3.10+ stdlib.
@@ -117,14 +118,15 @@ No dependencies beyond Python 3.10+ stdlib.
 ## Install
 
 ```bash
-pipx install agentic-ard-kit  # isolated venv, three commands on PATH
+pipx install agentic-ard-kit  # isolated venv, four commands on PATH
 pipx install .         # same, from a checkout
 ```
 
-This installs `ard-catalogize`, `ard-registry` and `ard-mcp` — the same
-entry points as `python3 -m ard_kit.catalogize`, `python3 -m ard_kit.registry`
-and `python3 -m ard_kit.mcp_server`. Running straight from a clone stays
-supported and needs no install at all.
+This installs `ard-catalogize`, `ard-registry`, `ard-mcp` and `ard-verify` —
+the same entry points as `python3 -m ard_kit.catalogize`,
+`python3 -m ard_kit.registry`, `python3 -m ard_kit.mcp_server` and
+`python3 -m ard_kit.trust`. Running straight from a clone stays supported and
+needs no install at all.
 
 ## Qoder plugin
 
@@ -136,7 +138,7 @@ the same code plus an agent-facing wrapper:
 | `skills/ard-registry` | The discover → inspect → run → discard contract (env-driven endpoint: `ARD_REGISTRY_URL`, optional `ARD_REGISTRY_TOKEN`). |
 | `/ard-catalogize` | Slash command: index a script directory into `ai-catalog.json` and re-verify live. |
 | `/ard-serve` | Slash command: serve a catalog, confirm via `/health`. |
-| `bin/ard-registry`, `bin/ard-catalogize`, `bin/ard-mcp` | Entry points added to PATH (stdlib-only, no install step). |
+| `bin/ard-registry`, `bin/ard-catalogize`, `bin/ard-mcp`, `bin/ard-verify` | Entry points added to PATH (stdlib-only, no install step). |
 
 ```bash
 qoder plugins install ./ard-kit   # then /plugins reload
@@ -167,6 +169,9 @@ curl -s 'http://127.0.0.1:8390/inspect?identifier=urn:air:myhost.example.com:scr
 
 # 6. Static manifest (for crawlers / federation)
 curl -s http://127.0.0.1:8390/.well-known/ard.json
+
+# 7. Verdict its trust (exit 1 if anything came back SUSPECT)
+python3 -m ard_kit.trust --catalog ai-catalog.json --quiet
 ```
 
 The discover → inspect → run flow mirrors commercial directories like
@@ -302,12 +307,13 @@ checkout). macOS is POSIX and needs none of this; its one caveat is that a
 source ZIP (unlike `git clone`) drops the executable bit, so `./bin/ard-mcp`
 may want a `chmod +x bin/*` first — or run it as `sh bin/ard-mcp`.
 
-Two tools, the same discover → inspect → run contract:
+Three tools, the same discover → inspect → run contract:
 
 | Tool | Returns |
 |------|---------|
 | `ard_search` | Ranked summaries (`identifier`, `displayName`, `description`, `type`, `score`) for an intent, optionally filtered by media type. |
 | `ard_inspect` | The invoke command and parsed CLI arguments for one `urn:air:` identifier. |
+| `ard_verify` | The trust verdict and its findings for one identifier, over the same catalog. It takes no URL: the front never fetches on model-supplied input. |
 
 Search deliberately returns summaries only: the invoke schema arrives once,
 for the single entry the agent actually runs. The catalog is re-read per
@@ -376,6 +382,62 @@ a self-advert entry of type `application/ai-registry+json` so peers can
 discover this registry's search base URL. Search results carry a `score` in
 the spec's 0–100 relevance band (relevance only — ARD decouples trust into
 the trust manifest, §5).
+
+## Trust verdicts
+
+A relevance score says nothing about whether an entry is telling the truth,
+and a search row is echoed into an agent's context verbatim — `description`,
+`displayName`, `url` and `metadata.invoke`, all of it. `ard_kit/trust.py`
+answers the other question, per entry:
+
+| Verdict | Meaning |
+|---------|---------|
+| `VERIFIED` | Evidence beyond the entry's own text: the manifest was fetched from the domain its URNs claim, and its `trustManifest.identity` binds to that same domain. |
+| `UNSUPPORTED` | A check was asked for that this install cannot perform — a SPIFFE or ANS identity, or a detached JWS with no `cryptography` importable. |
+| `UNVERIFIED` | Nothing wrong, nothing proven. The normal verdict for a local catalog, where the entry is the only witness to itself. |
+| `SUSPECT` | A concrete reason not to believe it, and the findings name it: an injection marker, an invisible or control character, a field padded past its ceiling, shell chaining inside `metadata.invoke`, a URL scheme the catalog has no business carrying, or an identity that does not match the URN authority. |
+
+The worst verdict wins per entry, so a correctly bound identity cannot
+launder an injection marker. Every ceiling and marker list was calibrated
+against a live 1706-entry catalog before shipping: its single SUSPECT is a
+real defect — raw control bytes a script's docstring carried into the catalog
+— and honest content comes back clean, which is what makes a SUSPECT
+actionable instead of noise. Two rules were loosened by that measurement —
+`\bexec\b` fires on the ordinary `bash -lc 'exec $HOME/…/run.sh'` launcher
+line, and a 200-char list cap fired on real `representativeQueries` — and
+`selfcheck.py` pins both loosenings with an honest entry that must come back
+clean.
+
+```bash
+# A catalog on disk: nothing is proven, but every defect is found.
+ard-verify --catalog ai-catalog.json --quiet
+
+# A live registry. Fetching the manifest from the claimed domain is itself
+# the hosting evidence, so this is the only mode that can return VERIFIED
+# (ora.ai: 5/5 VERIFIED, did:web:ora.ai over urn:air:ora.ai:...).
+ard-verify --url https://ora.ai --quiet
+
+# A detached Ed25519 JWS attestation, checked against the issuer's JWKS.
+ard-verify --attestation attestation.json --jwks https://ora.ai/.well-known/jwks.json
+```
+
+`--catalog`, `--url` and `--attestation` are mutually exclusive and one is
+required. `--max-age-days` (default 90) rejects a stale attestation, `--json`
+emits `{source, hostedFrom, counts, verdicts}`, `--quiet` prints only SUSPECT
+rows. Exit is 0 when nothing came back SUSPECT, 1 when something did, 2 when
+the source could not be loaded — so it drops into a CI step or a pre-run gate
+unchanged.
+
+Federation enforces the same verdicts without being asked: `--upstreams`
+screens every peer row and **drops** the SUSPECT ones, naming each on stderr.
+Dropped rather than annotated, because the `/search` body is
+conformance-validated and has no room for a verdict field. A peer row is
+never given `hosted_from`: an aggregator relaying third-party entries is
+doing its job, and demanding hosting there would condemn every row it relays
+and break federation. `ard_verify` over MCP is the same engine over the same
+catalog file, for the agent that is about to run something — identifier only,
+because a fetch driven by model input is an SSRF surface. The operator CLI
+keeps `--url`.
 
 ## Prior art / positioning
 

@@ -36,11 +36,12 @@ Homepage = "https://gitlab.com/ameobius-ai/ard-kit"
 Source = "https://gitlab.com/ameobius-ai/ard-kit"
 Issues = "https://gitlab.com/ameobius-ai/ard-kit/-/issues"
 
-# Same three commands as bin/, minus the PATH juggling.
+# Same four commands as bin/, minus the PATH juggling.
 [project.scripts]
 ard-catalogize = "ard_kit.catalogize:main"
 ard-registry = "ard_kit.registry:main"
 ard-mcp = "ard_kit.mcp_server:main"
+ard-verify = "ard_kit.trust:main"
 
 [tool.setuptools]
 packages = ["ard_kit"]

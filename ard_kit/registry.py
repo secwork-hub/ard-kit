@@ -36,6 +36,8 @@ rows past that page comes back as a referral, because a merged page carries
 no cursor.
 The manifest also advertises this registry itself
 as an application/ai-registry+json entry so peers can discover its search URL.
+Peer rows are screened by ard_kit.trust before they merge: a SUSPECT row is
+dropped and logged to stderr rather than relayed into an agent's context.
 
 
 ponytail: scorer is stem-folded token overlap, O(n) per query — fine up to
@@ -66,6 +68,8 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+
+from ard_kit import trust
 
 _TOKEN = re.compile(r"[a-z0-9]+")
 _STOPWORDS = frozenset("a an and for of on the to with".split())
@@ -340,8 +344,8 @@ def federated_search(
     Returns (rows, peers). A peer answers with at most pageSize rows plus its
     own totalResults for the whole query: the rows are a page, the total is a
     corpus count, and the two must not be added into one number. Each peers
-    entry is {base, returned, total}, so the caller can report a union total
-    and see which peers still hold rows this page never fetched.
+    entry is {base, returned, total, rejected}, so the caller can report a
+    union total and see which peers still hold rows this page never fetched.
     """
     merged: list[dict[str, Any]] = []
     peers: list[dict[str, Any]] = []
@@ -362,8 +366,26 @@ def federated_search(
             if not isinstance(payload, dict):
                 continue
             returned = 0
+            rejected = 0
             for result in payload.get("results") or []:
                 if not isinstance(result, dict):
+                    continue
+                returned += 1
+                # A peer's row reaches an agent's context verbatim, so this is
+                # a trust boundary (spec 4.5): screen it and drop what comes
+                # back SUSPECT. Dropped, not annotated - the /search body is
+                # conformance-validated and has no room for a verdict field.
+                # Rows without a trustManifest stay UNVERIFIED and pass: an
+                # honest peer is not punished for having nothing to prove.
+                verdict = trust.verdict_entry(result)
+                if verdict["verdict"] == trust.SUSPECT:
+                    rejected += 1
+                    print(
+                        f"trust: dropped {verdict['identifier']!r} from "
+                        f"{base.rstrip('/')}: "
+                        + "; ".join(verdict["findings"]),
+                        file=sys.stderr,
+                    )
                     continue
                 # Never trust a peer's score: clamp into the documented band.
                 try:
@@ -371,7 +393,6 @@ def federated_search(
                 except (TypeError, ValueError):
                     s = 0
                 merged.append({**result, "score": s, "source": base.rstrip("/")})
-                returned += 1
             # Never trust a peer's total either. A bool (checked first - it is
             # an int subclass), a float, a string, a negative, or a count
             # below the rows it just sent is a broken peer, and the rows in
@@ -384,6 +405,7 @@ def federated_search(
                 "base": base.rstrip("/"),
                 "returned": returned,
                 "total": max(claimed, returned),
+                "rejected": rejected,
             })
         except (urllib.error.URLError, OSError, ValueError):
             continue
@@ -912,6 +934,7 @@ def main() -> int:
     print("  list:     GET  /agents?filter=&orderBy=&pageSize=&pageToken=")
     print(f"  search:   POST /search   (upstreams: {upstreams or 'none'})")
     print("  explore:  POST /explore  (facet counts over the matched set)")
+    print(f"  verify:   ard-verify --catalog {catalog_path}   (trust verdicts)")
     if token:
         print("  auth:     bearer token required (except /health)")
     try:

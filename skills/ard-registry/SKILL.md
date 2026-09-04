@@ -5,10 +5,11 @@ description: Find existing tools/scripts by intent via the local ARD registry (d
 
 # ARD registry (discover → inspect → run → discard)
 
-ard-kit ships a stdlib-only ARD v0.91 registry (`ard_kit/registry.py`) and a
-catalogizer (`ard_kit/catalogize.py`, also on PATH as `ard-registry` /
-`ard-catalogize` via the plugin `bin/`). Serve a catalog, then query it
-before writing new tooling.
+ard-kit ships a stdlib-only ARD v0.91 registry (`ard_kit/registry.py`), a
+catalogizer (`ard_kit/catalogize.py`) and a trust verdict engine
+(`ard_kit/trust.py`) — on PATH as `ard-registry` / `ard-catalogize` /
+`ard-verify` via the plugin `bin/`. Serve a catalog, query it before writing
+new tooling, and verdict it before running anything it returned.
 
 ## Connection
 
@@ -38,6 +39,20 @@ curl -s "${ARD_REGISTRY_URL:-http://127.0.0.1:8390}/inspect?identifier=<urn-from
 
 Returns the invoke command and parsed argparse arguments. 404 = unknown
 URN, 501 = no sidecar (fall back to reading the script).
+
+## Verify before you run
+
+```bash
+ard-verify --catalog ai-catalog.json --quiet  # exit 1 = a SUSPECT row
+ard-verify --url https://registry.example     # proves hosting
+```
+
+Screens every entry for injection markers, invisible characters, padded
+fields, shell chaining in `metadata.invoke` and identities that do not match
+their URN authority. A catalog on disk comes back UNVERIFIED — the entry is
+its own only witness; fetching the manifest from the domain its URNs claim is
+what earns VERIFIED. Over MCP the same engine is `ard_verify`, and it takes an
+identifier only: the front never fetches on model-supplied input.
 
 ## 3. Run, then 4. Discard
 

@@ -3,8 +3,9 @@
 
 The registry only speaks HTTP, which means an agent host has to be told a
 URL before it can find anything. Editors that speak MCP (Claude Desktop,
-Cursor, Qoder) mount a command instead, so this exposes the same two
-operations — search the catalog, inspect one entry — as MCP tools.
+Cursor, Qoder) mount a command instead, so this exposes the same three
+operations — search the catalog, inspect one entry, verdict its trust —
+as MCP tools.
 
 Wire format is the MCP stdio transport: newline-delimited JSON-RPC 2.0,
 one request object per line in, one response object per line out.
@@ -31,7 +32,7 @@ import sys
 from pathlib import Path
 from typing import Any, TextIO
 
-from ard_kit import __version__
+from ard_kit import __version__, trust
 from ard_kit.registry import (
     _page_token_decode,
     _page_token_encode,
@@ -85,6 +86,29 @@ TOOLS: list[dict[str, Any]] = [
         "description": (
             "Return the invoke command and CLI arguments for one catalog "
             "entry, addressed by the urn:air identifier ard_search returned."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "identifier": {
+                    "type": "string",
+                    "description": "urn:air:... identifier from ard_search.",
+                },
+            },
+            "required": ["identifier"],
+        },
+    },
+    {
+        "name": "ard_verify",
+        "description": (
+            "Trust verdict for one catalog entry before you run it. VERIFIED "
+            "means evidence beyond the entry's own text; UNVERIFIED means "
+            "nothing wrong but nothing proven, which is normal for a local "
+            "catalog; SUSPECT means a concrete reason not to believe it "
+            "(prompt-injection markers, invisible characters, an identity "
+            "that does not match its URN) and the findings say which; "
+            "UNSUPPORTED means a check this install cannot perform. A score "
+            "from ard_search is relevance, never trust."
         ),
         "inputSchema": {
             "type": "object",
@@ -198,6 +222,27 @@ def call_tool(
         if schema is None:
             return _result({"error": f"unknown identifier: {identifier}"}, True)
         return _result({"identifier": identifier, **schema})
+
+    if name == "ard_verify":
+        identifier = str(arguments.get("identifier", "")).strip()
+        if not identifier:
+            return _result({"error": "identifier is required"}, True)
+        try:
+            catalog = load_catalog(catalog_path)
+        except (OSError, json.JSONDecodeError) as exc:
+            return _result({"error": f"catalog unreadable: {exc}"}, True)
+        entries = catalog.get("entries") if isinstance(catalog, dict) else None
+        for entry in entries if isinstance(entries, list) else []:
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("identifier") != identifier:
+                continue
+            # Catalog-local, so no hosted_from: an identity asserted by the
+            # entry's own text stays UNVERIFIED rather than being promoted.
+            # Fetching a model-supplied URL from here would be an SSRF
+            # surface - the operator CLI does that with `ard-verify --url`.
+            return _result(trust.verdict_entry(entry))
+        return _result({"error": f"unknown identifier: {identifier}"}, True)
 
     return _result({"error": f"unknown tool: {name}"}, True)
 
