@@ -467,7 +467,37 @@ published even if a real payload lands later.
   commit that changes retrieval makes the measurement unfalsifiable. The cost
   stays visible instead. One genuine over-match is in the pile - "run full osint
   recon on a domain" now ranks `web-check-mcp` first, which is one check, not a
-  pipeline.
+  pipeline. Re-measured at 1707 entries the same five queries are still the
+  card-topped misses, now at ranks 2, 2, 2, 3 and 4: the catalog grew around
+  two of them, which is the drift this bullet describes, not a new effect.
+- The catalog indexes every copy the station has, including the copies the
+  station has not resolved. Measured 2026-09-05 at 1707 entries: 30 names sit
+  at more than one path, 66 entries (3.9% of the catalog), 36 extra copies.
+  Half are byte-identical - 9 `scripts/legacy/X` twins of a live `scripts/X`,
+  9 copies of vendored compound-engineering scripts across 5 names
+  (`peer-job-runner.py` alone ships in six skill dirs), 1 script in two
+  profiles. Half have drifted: `find_clean_proxy.py` differs from its legacy
+  twin by two cosmetic lines, `kwork_birja_scanner.py` exists at three paths
+  (3471/3471/5526 B), `redops_issue_manifest.py` at two (12355 B vs 43994 B).
+  None of it costs P@1. All nine tool-lane misses are attributed: five have an
+  MCP card on top (in four the card is the server the gold skill documents, the
+  fifth is `web-check-mcp` over the script `ops/dns_dig_probe.py`), four are a
+  lexical near-miss between two different tools. A copy does hold the top slot
+  in two of the nine - `legacy/find_working_proxy.sh`, identical to the live
+  script that would top that list anyway, and `ops/subdomain_takeover.py`, one
+  of two drifted forks - but dropping every extra copy leaves the gold at rank
+  2 in both, so the metric does not move. What copies cost is depth. On "find a
+  clean working proxy" the three slots above the gold are
+  `legacy/find_working_proxy.sh`, `legacy/find_clean_proxy.py` and
+  `find_working_proxy.sh`, so `find_clean_proxy.py` lands at rank 4 instead of
+  2, and an agent that stops at the first plausible hit can run the stale fork.
+  So `catalogize` does not dedupe: it would drop 19 entries, change no P@1, and
+  ard-kit cannot say which drifted fork is canonical - a station-hygiene call,
+  of which the 9 byte-identical `scripts/legacy/` twins are the part deletable
+  with no information loss. Reproduce with a sha256 group-by over
+  `metadata.path` in `data/ard/station-catalog.json`, skipping the 125
+  `SKILL.md` entries (the bench collapses a skill dir to one tool) and the 19
+  cards (all share one path): neither is pollution.
 - Declaring prose also deduped `tags`, and that touched cards with no sidecar
   prose at all: `dict.fromkeys` around the tag list drops the duplicate `mcp`
   token a name like `red-tools-mcp` used to produce (`['mcp','red','tools',
