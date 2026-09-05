@@ -42,8 +42,15 @@ dropped and logged to stderr rather than relayed into an agent's context.
 
 ponytail: scorer is stem-folded token overlap, O(n) per query — fine up to
 thousands of entries. The fold is not a real stemmer (certificates/certs,
-enumerate/enum stay distinct). Upgrade path: Porter/Snowball fold, an inverted
-index, or embeddings.
+enumerate/enum stay distinct), and that gap is measured, not worth closing:
+an agentive/-ing fold moves bench P@1 by zero, and the field weights below
+have no tuning band either — across a 25-point sweep every decisive margin is
+≤0.056 of score between tools that both fit the query, and one baseline P@1
+miss is an exact tie that the identifier string resolves, not a relevance
+loss. Do not hand-tune either against a bench whose 37 queries mostly carry
+one gold label. The live upgrade path is scale, not accuracy: an inverted
+index or embeddings when the catalog outgrows the O(n) scan. Numbers in
+docs/decisions.md.
 
 Usage:
     python3 -m ard_kit.registry --catalog ai-catalog.json --host 127.0.0.1 \
@@ -80,7 +87,8 @@ def _fold(t: str) -> str:
     subdomains->subdomain, cves->cve, prices->price, boxes->box,
     queries->query. Short acronyms (tls, dns, ips) and ss/us/is endings are
     left alone. ponytail: not a real stemmer — certificates/certs and
-    enumerate/enum stay distinct; upgrade is Porter/Snowball."""
+    enumerate/enum stay distinct. Adding agentive/-ing folding was measured at
+    net zero P@1; see the module docstring before re-trying it."""
     if t.endswith("ies") and len(t) > 3:
         return t[:-3] + "y"
     if t.endswith(("ses", "xes", "zes", "ches", "shes")) and len(t) > 4:
@@ -99,7 +107,12 @@ def _tokens(text: str) -> set[str]:
 
 
 def score_entry(entry: dict[str, Any], query_tokens: set[str]) -> float:
-    """Score an entry against query tokens; higher = better match."""
+    """Score an entry against query tokens; higher = better match.
+
+    ponytail: these five weights are uncalibrated and not worth calibrating
+    against bench/queries.json - reweighting does move P@1, but only by
+    re-deciding ties and margins of ≤0.056. See the module docstring.
+    """
     fields = [
         (entry.get("displayName", ""), 3.0),
         (entry.get("description", ""), 2.0),

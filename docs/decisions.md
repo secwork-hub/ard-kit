@@ -498,6 +498,45 @@ published even if a real payload lands later.
   `metadata.path` in `data/ard/station-catalog.json`, skipping the 125
   `SKILL.md` entries (the bench collapses a skill dir to one tool) and the 19
   cards (all share one path): neither is pollution.
+- The scorer's advertised upgrade path is measured and closed. `registry.py`
+  named Porter/Snowball as the fix for a fold that leaves `drafter`/`draft`
+  and `enumerate`/`enum` distinct; it is not the fix. Measured 2026-09-05
+  offline against the same frozen gold, scoring the live 1707-entry catalog
+  in-process - the harness reproduces the server exactly (tool
+  0.64/1.00/0.793, mcp 0.92/1.00/0.958), so these are the server's numbers
+  and not a model of them. An agentive/-ing fold with doubled-consonant
+  collapse moves tool P@1 by zero: it fixes "draft a bug bounty report from
+  findings" and breaks "graphql introspection scan", where `scanner`->`scan`
+  pulls `recon/graphql_scanner.py` into a 67-67 tie with the gold
+  `ops/graphql_introspection_probe.py` and the (score, identifier) tie-break
+  hands rank 1 to the lexicographically later path. A scanner is a legitimate
+  answer to that query, so the label lost there, not the retrieval. Combined
+  with a weight change the fold is strictly worse (0.68). The field weights
+  are not a lever either: a 25-point displayName-vs-description sweep has a
+  9-point band reading tool 0.72 / mcp 1.00, and all nine points agree on the
+  same three fixes and the same one break. That agreement is not a plateau; the
+  margins say what it is. Across the three weightings and the five queries that
+  move, every decisive margin - what has to shift to change the gold's rank -
+  is 0.0000-0.0555 of score, and two of the five are not relevance losses at
+  all. At the shipped weights "draft a bug bounty report from findings" is an
+  exact 0.4444 tie between the gold `bounty_drafter.py` and `ops/report_draft.py`
+  that the (score, identifier) tie-break hands to the non-gold, and "solve a
+  captcha using a vision llm" goes to the `captcha-solver` card at 0.54-0.62
+  over the gold skill at 0.34-0.36 in every weighting - there the card is the
+  right answer and the label points at the skill. The wins are as thin as the
+  losses: `dnsrecon_lite.py` takes "enumerate subdomains for a domain" by
+  0.0196 at name/desc 1.0/2.0 and by 0.0416 at 3.0/3.5, `sms_verify.py` takes
+  the phone/otp query by 0.0098 and 0.0139. The one "regression" is
+  `jwt_none_attack.py` over `jwt_alg_confusion.py` by 0.0147-0.0312, and the
+  none-alg attack is an alg-confusion attack. What moves is the ruler, not the
+  ranking: 30 of the 37 queries carry a single gold label (7 carry two, and two
+  of those seven are movers above), over a catalog where several tools
+  legitimately fit each query. Tuning to it would ship a coin-flip on ties and
+  report +0.08 P@1. So: no stemmer, no reweighting, no version bump, and the
+  bench's gold set is not worth growing to enable tuning that would only fit
+  it. P@5 is 1.00 on both lanes and not-found is 0/37; the registry never
+  loses the tool. The only reason left to touch the scorer is scale, which is
+  the latency bullet's problem.
 - Declaring prose also deduped `tags`, and that touched cards with no sidecar
   prose at all: `dict.fromkeys` around the tag list drops the duplicate `mcp`
   token a name like `red-tools-mcp` used to produce (`['mcp','red','tools',
