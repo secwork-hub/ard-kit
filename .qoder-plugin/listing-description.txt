@@ -1,0 +1,9 @@
+ard-kit turns tools you already have into a discoverable catalog. Discovery only: search and inspect return the invoke command, the agent runs it.
+
+The catalogizer writes ai-catalog.json from a directory: script docstrings and argparse flags, SKILL.md frontmatter, .mcp.json servers, declared console commands ([project.scripts], package.json bin). No annotation, no account, Python 3.10+ stdlib only; .mcp.json env never enters the catalog.
+
+Trust verdicts (ard-verify CLI, ard_verify MCP tool) screen for injection markers, invisible characters and identity/URN mismatch: VERIFIED / UNVERIFIED / SUSPECT / UNSUPPORTED, worst wins. The federation gate drops SUSPECT peer rows.
+
+This plugin adds: skill ard-registry (discover/inspect/run/discard, ARD_REGISTRY_URL); /ard-catalogize indexes and verifies a directory; /ard-serve serves a catalog over /health. Ranked search with paging, federation (--upstreams), facets, inspection, optional bearer auth.
+
+pipx install agentic-ard-kit. MIT, gitlab.com/ameobius-ai/ard-kit.
