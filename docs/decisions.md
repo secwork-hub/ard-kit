@@ -433,7 +433,17 @@ published even if a real payload lands later.
 ## Known trade-offs
 
 - The scorer is token intersection, linear in the catalog per query. Fine for
-  thousands of entries, wrong for millions.
+  thousands of entries, wrong for millions. Measured on the station
+  (2026-09-05, 1707 entries, 2.18 MB catalog): `/search` p50 84.6 ms over 111
+  requests - `load_catalog` (a full `json.loads` per request, no cache) 32 ms,
+  scoring 48 ms, HTTP handler ~4 ms. `/health`, which reads no catalog, is
+  p50 1.0 ms, so the server frame is not where the time goes. The catalog-
+  dependent part works out at ~47 us per entry, which puts "starts to hurt"
+  near 20k entries (~1 s per query). Add a cached parse invalidated on catalog
+  mtime when the count approaches that, not before: at 85 ms the lookup is
+  noise next to the LLM call that consumes its result, and the ripgrep
+  fallback an agent would use instead is slower anyway (p50 347-399 ms per
+  query on the same intents, `bench/bench.py`).
 - Scores are clamped to 0-100 rather than normalised per field.
 - Request bodies are capped at 1 MiB.
 - Skill frontmatter is parsed as a subset of YAML and `pyproject.toml` as a

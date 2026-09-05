@@ -47,7 +47,8 @@ difference, so nothing would ever have failed.
 
 ## Baselines, measured before and after
 
-All four re-run against 0.19.1 on 2026-09-05:
+All four re-run against 0.19.1 on 2026-09-05. B6 was added afterwards, for a
+reason given under the table.
 
 | # | Command | Result |
 |---|---------|--------|
@@ -56,6 +57,14 @@ All four re-run against 0.19.1 on 2026-09-05:
 | B3 | `trust --attestation /tmp/att_resend.json --jwks https://ora.ai/.well-known/jwks.json` | exit **0**, `VERIFIED resend.com Ed25519 signature verified (kid '6YCgGgT5…') (issued 2026-09-04T22:14:02.405Z (0d old))` |
 | B4 | `trust --catalog data/ard/station-catalog.json --quiet` | exit **1**, one SUSPECT (`scripts:check_jules_status`, three U+0010 findings), `# 1707 entries: VERIFIED 0, SUSPECT 1, UNSUPPORTED 0, UNVERIFIED 1706` |
 | B5 | same, after the source script was fixed | exit **0**, `# 1707 entries: VERIFIED 0, SUSPECT 0, UNSUPPORTED 0, UNVERIFIED 1707` |
+| B6 | `python3 bench/bench.py` against the live 0.19.1 registry | exit **0**, tool lane `P@1=0.64 P@5=1.00 MRR=0.793 not-found=0/25`, mcp lane `P@1=0.92 P@5=1.00 MRR=0.958 not-found=0/12` — identical to the pre-0.19 record in `docs/decisions.md` |
+
+B6 exists because B1-B5 all exercise the trust CLI and the attestation path,
+while 0.19.x also put trust verdicts *into `/search` responses* — a change to
+the retrieval surface that no row of the original gate covered. Ranking did not
+move: both lanes reproduce the numbers recorded before the trust plane landed,
+on a catalog that had grown from 1537 to 1707 entries in between. Had a verdict
+field displaced a scoring field, this row is where it would have shown up.
 
 B1's `hostedFrom` line is R4's fix visible in the output: the manifest is
 credited to the URL that answered.

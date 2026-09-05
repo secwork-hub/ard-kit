@@ -4,7 +4,7 @@
 Both arms search the SAME corpus the registry indexes (CORPUS below must mirror
 the --dir flags in scripts/systemd/ard-registry.service) and are scored against
 hand-labeled gold tools (queries.json) with P@1 / P@5 / MRR, plus the candidate
-pile each arm forces the agent to sift.
+pile each arm forces the agent to sift and the wall time each arm costs.
 
 Queries are reported in two lanes. "tool" (the default) asks for a script or a
 skill; "mcp" asks for a capability whose right answer is an MCP server card.
@@ -34,6 +34,7 @@ import re
 import statistics
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -143,13 +144,14 @@ def _metrics(rank: int) -> tuple[int, int, float]:
             (1.0 / rank) if rank else 0.0)
 
 
-def _blank() -> tuple[dict, dict]:
-    """Per-lane accumulators: metrics [p1, p5, rr, not-found] and candidate piles."""
+def _blank() -> tuple[dict, dict, dict]:
+    """Per-lane accumulators: metrics [p1, p5, rr, not-found], candidate piles, wall ms."""
     return ({lane: {"ard": [0, 0, 0.0, 0], "rg": [0, 0, 0.0, 0]} for lane in LANES},
+            {lane: {"ard": [], "rg": []} for lane in LANES},
             {lane: {"ard": [], "rg": []} for lane in LANES})
 
 
-def _report(agg: dict, cand: dict, lane: str, n: int) -> tuple[float, float]:
+def _report(agg: dict, cand: dict, ms: dict, lane: str, n: int) -> tuple[float, float]:
     """Print one lane's aggregate; return its (ard MRR, rg MRR)."""
     print(f"\n=== {lane} lane: aggregate over {n} labeled intent queries ===")
     for key, label in (("ard", "ard-kit /search"), ("rg", "ripgrep baseline")):
@@ -157,6 +159,14 @@ def _report(agg: dict, cand: dict, lane: str, n: int) -> tuple[float, float]:
         med = statistics.median(cand[lane][key]) if cand[lane][key] else 0
         print(f"{label:<18} P@1={p1/n:.2f}  P@5={p5/n:.2f}  MRR={rr/n:.3f}  "
               f"not-found={nf}/{n}  median-candidates={med:.0f}")
+    t = {k: statistics.median(ms[lane][k]) for k in ("ard", "rg") if ms[lane][k]}
+    if len(t) == 2 and t["ard"] > 0:
+        # The arms are timed interleaved per query, so this is a relative
+        # comparison, not a clean latency profile: an ard-only loop over the same
+        # queries measured p50 84.6ms (2026-09-05) against the 87-102ms here.
+        print(f"{'wall time/query':<18} p50 ard={t['ard']:.0f}ms  rg={t['rg']:.0f}ms  "
+              f"({t['rg'] / t['ard']:.1f}x)  "
+              f"-> {'ard-kit is the faster arm too' if t['ard'] < t['rg'] else 'ripgrep is the faster arm'}")
     return agg[lane]["ard"][2] / n, agg[lane]["rg"][2] / n
 
 
@@ -164,7 +174,7 @@ def run() -> int:
     qs = json.loads(QUERIES.read_text())
     tok = _bearer()
     rows = []
-    agg, cand = _blank()
+    agg, cand, ms = _blank()
     counts = dict.fromkeys(LANES, 0)
     for item in qs:
         q = item["q"]
@@ -172,15 +182,21 @@ def run() -> int:
         if lane not in counts:
             raise SystemExit(f"{QUERIES.name}: unknown lane {lane!r}")
         gold = {_tool_key(g) for g in item["gold"]}
+        t0 = time.perf_counter()
         a_keys, a_cand = arm_ardkit(q, tok)
+        a_ms = (time.perf_counter() - t0) * 1000
+        t0 = time.perf_counter()
         r_keys, r_cand = arm_ripgrep(q)
+        r_ms = (time.perf_counter() - t0) * 1000
         a_rank, r_rank = _rank_of(a_keys, gold), _rank_of(r_keys, gold)
         a_m, r_m = _metrics(a_rank), _metrics(r_rank)
-        for key, m, rk, c in (("ard", a_m, a_rank, a_cand), ("rg", r_m, r_rank, r_cand)):
+        for key, m, rk, c, t in (("ard", a_m, a_rank, a_cand, a_ms),
+                                 ("rg", r_m, r_rank, r_cand, r_ms)):
             agg[lane][key][0] += m[0]; agg[lane][key][1] += m[1]
             agg[lane][key][2] += m[2]
             agg[lane][key][3] += 1 if rk == 0 else 0
             cand[lane][key].append(c)
+            ms[lane][key].append(t)
         win = "ard" if a_m[2] > r_m[2] else "rg" if r_m[2] > a_m[2] else "="
         rows.append((lane, q, a_rank, a_cand, r_rank, r_cand, win))
         counts[lane] += 1
@@ -196,7 +212,7 @@ def run() -> int:
     mrrs = []
     for lane in LANES:
         if counts[lane]:
-            mrrs.append((lane, *_report(agg, cand, lane, counts[lane])))
+            mrrs.append((lane, *_report(agg, cand, ms, lane, counts[lane])))
     print()
     for lane, a_mrr, r_mrr in mrrs:
         verdict = ("ard-kit ranks the right tool higher" if a_mrr > r_mrr
