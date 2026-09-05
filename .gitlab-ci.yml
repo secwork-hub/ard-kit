@@ -8,9 +8,18 @@ selfcheck:
   image: python:3.11
   script:
     - python3 selfcheck.py
-    # the suite skips its JSON-Schema checks without this; we want the strict
-    # path, so CI runs what a developer with jsonschema installed runs
-    - pip install --quiet jsonschema
+    # The run above is stdlib-only, so check_trust() takes its designed-
+    # degradation branch and the entire JWS half of the trust suite skips.
+    # Re-run just that check with cryptography present: the attached-payload
+    # binding (R1, the 0.19.0 CRIT) must never be a silent skip in CI.
+    - pip install --quiet cryptography
+    - |
+      python3 - <<'PY'
+      from ard_kit import trust
+      from selfcheck import check_trust
+      assert trust.Ed25519PublicKey is not None, "cryptography leg must not skip"
+      check_trust()
+      PY
     - curl -fsSL -o /tmp/conformance-test
       https://raw.githubusercontent.com/ards-project/ard-spec/c21ac6a70c5ee0c857a84db875a81e44a028919d/conformance/bin/conformance-test
     # supply-chain pin: immutable ref + hash, bumped together

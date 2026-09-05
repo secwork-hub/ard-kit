@@ -335,7 +335,10 @@ conformance fix.
 A green pipeline is not the gate for most work - the pipeline adds exactly one
 check the landing environment cannot reproduce, the pinned conformance step
 (both its legs now: manifest and registry, the second one ported out of the
-dead GitHub workflow); the rest of it is the local gate run again, and CI has
+dead GitHub workflow, which has since been deleted - `.github/workflows/`
+held two YAMLs that never ran once, Actions being disabled account-wide, and
+the conformance one cloned ard-spec unpinned: a supply-chain read with no
+execution behind it); the rest of it is the local gate run again, and CI has
 run out of minutes before, failing jobs without a trace. It is narrowed, not
 waived: that step
 lives inside the single `selfcheck` job, and its network download is forbidden
@@ -361,6 +364,21 @@ The version lives in three carriers - `ard_kit/__init__.py` (the truth),
 `pyproject.toml` and `.qoder-plugin/plugin.json` - and `check_versions()`
 refuses to run when they disagree. Release commits are pure bumps of those
 three files; features never ride along in them.
+
+**The trust suite runs twice in CI, once per dependency arm.** The plain
+`python3 selfcheck.py` run is stdlib-only, so `check_trust()` takes the
+designed-degradation branch there and every real JWS assertion - including
+the attached-payload binding that was 0.19.0's CRIT - skips. A second leg
+installs `cryptography`, asserts `trust.Ed25519PublicKey is not None` (so the
+leg cannot silently skip) and re-runs `check_trust()` alone. The
+`pip install jsonschema` that used to sit between them was dead: nothing in
+the suite consumes it since the schema checks moved out, and an install line
+whose comment lies is worse than no line. Both facts came out of the 0.19.1
+review; the MR that carried the first fix (!32) was superseded by the
+0.19.1 commit on `main` - same R1 finding, and main's version additionally
+returns UNSUPPORTED rather than False when the attached payload does not
+decode, because a malformed inner body is a check we could not complete, not
+proof of tampering.
 
 **Changes land fast-forward-only - linear, no merge commit.** Re-established
 by the 0.15.7 release, whose bump, docs and fix commits landed with no merge

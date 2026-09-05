@@ -34,7 +34,15 @@ executes — commands. The security boundary is the user account running it:
 
 ## Supply chain
 
-- Runtime: Python 3.10+ standard library only — zero third-party imports.
+- Runtime: Python 3.10+ standard library only — zero required third-party
+  imports.
+- **One optional dependency:** `cryptography`, used by the trust plane
+  (`ard-verify`, `trustManifest` JWS attestations) for Ed25519 verification
+  when importable. Without it the runtime does not fail and does not guess:
+  every signature check degrades to the `UNSUPPORTED` verdict (exit 1 on the
+  CLI, never `VERIFIED`). Install it wherever trust verdicts are consumed —
+  `pip install cryptography`; there is no `[trust]` extra yet. CI runs the
+  trust suite on both arms (`.gitlab-ci.yml`).
 - CI downloads the official conformance CLI pinned by SHA-256
   (`.gitlab-ci.yml`).
 
