@@ -141,6 +141,17 @@ def check_trust() -> None:
     assert any("shell chaining" in f for f in chained), chained
     assert trust.screen_entry(dict(honest, displayName="d" * 201)), "cap gone"
 
+    # The TAG block is the canonical prompt-injection steganography channel and
+    # the Hangul fillers render blank; neither was in the invisible set.
+    tagged = dict(honest, description="openspace\U000e0041\U000e0042 agent")
+    assert trust.screen_entry(tagged), "TAG-block smuggling not caught"
+    filler = dict(honest, displayName="openspace\u3164")
+    assert trust.screen_entry(filler), "Hangul filler not caught"
+    # And the honest card beside them stays clean. VS16 has legitimate emoji
+    # presentation, so it is deliberately absent from the set - this assert is
+    # what keeps a future "let's just add it" from shipping false positives.
+    assert trust.screen_entry(dict(honest, description="ships \u2705\ufe0f ok")) == []
+
     bound = dict(
         honest,
         trustManifest={"identity": "did:web:registry.example", "identityType": "did"},
@@ -169,6 +180,18 @@ def check_trust() -> None:
     # A manifest served by one domain listing another domain's URN.
     v = trust.verdict_entry(bound, hosted_from="elsewhere.example")
     assert v["verdict"] == trust.SUSPECT and v["hosted"] is False, v
+
+    # A scheme this install cannot resolve is a check we could not perform, not
+    # tampering - and §4.5.1 allows SPIFFE and ANS beside did:web. This used to
+    # be folded into findings first, which made the UNSUPPORTED branch of the
+    # ladder unreachable and painted every did:key card as an attack.
+    unresolvable = dict(honest, trustManifest={"identity": "did:key:z6MkHaEw"})
+    v = trust.verdict_entry(unresolvable)
+    assert v["verdict"] == trust.UNSUPPORTED, v
+    assert "did:key" in v["findings"][0], v["findings"]
+    # Worst still wins, so the fix cannot decay into "always UNSUPPORTED".
+    v = trust.verdict_entry(dict(unresolvable, description=injected["description"]))
+    assert v["verdict"] == trust.SUSPECT, v
 
     if trust.Ed25519PublicKey is None:
         # The runtime is stdlib-only, so absence of cryptography is a designed
@@ -216,14 +239,85 @@ def check_trust() -> None:
         )
         assert ok is None, (ok, detail)
 
+        # Attached form. The signature covers header.payload verbatim while the
+        # caller reads subject/issuer/issuedAt from the OUTER object, so a
+        # genuine signature wrapped around forged claims must not come back
+        # True. It verifies when the two agree canonically...
+        inner = trust._b64url_encode(trust.canonical_payload(attestation))
+        attached = f"{header}.{inner}.{trust._b64url_encode(signature)}"
+        wrapped = dict(signed, jws=attached)
+        ok, detail = trust.verify_jws(wrapped, {"keys": [jwk]})
+        assert ok is True, (ok, detail)
+        # ...and fails the moment the wrapper's own claims are swapped.
+        ok, detail = trust.verify_jws(
+            dict(wrapped, target="urn:air:evil.example:agent:pwn"), {"keys": [jwk]}
+        )
+        assert ok is False, (ok, detail)
+
+        # A JWKS may hold an encryption key beside the signing key. Accepting
+        # it because the kid matched means verifying against a key the issuer
+        # never intended for signatures.
+        ok, detail = trust.verify_jws(signed, {"keys": [dict(jwk, use="enc")]})
+        assert ok is None, (ok, detail)
+
+        # Key rotation: with no kid in the header the signer's key can be the
+        # second one listed. Trying only the first candidate made that a false
+        # SUSPECT - fail-closed, but wrong, and it reads like an attack.
+        bare = trust._b64url_encode(
+            json.dumps({"alg": "EdDSA"}, separators=(",", ":")).encode()
+        )
+        bare_sig = private.sign(
+            f"{bare}.{trust._b64url_encode(trust.canonical_payload(attestation))}"
+            .encode("ascii")
+        )
+        rotated = dict(
+            attestation,
+            signed=True,
+            jws=f"{bare}..{trust._b64url_encode(bare_sig)}",
+        )
+        decoy = dict(jwk, kid=None, x=trust._b64url_encode(b"\x00" * 32))
+        ok, detail = trust.verify_jws(rotated, {"keys": [decoy, jwk]})
+        assert ok is True, (ok, detail)
+
+        # Both members of _FLAGGED must cost an exit code on this path too.
+        # `signed` carries no issuedAt, so it cannot be aged: it used to come
+        # back VERIFIED forever with --max-age-days silently inert, which is a
+        # replay window on a trust CLI. The tampered twin beside it is the
+        # SUSPECT leg - without it, `verdict == UNSUPPORTED` alone would pass.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "jwks.json").write_text(
+                json.dumps({"keys": [jwk]}), encoding="utf-8"
+            )
+
+            def run_attest(doc: dict) -> tuple[int, dict]:
+                (root / "att.json").write_text(json.dumps(doc), encoding="utf-8")
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = trust.main([
+                        "--attestation", str(root / "att.json"),
+                        "--jwks", str(root / "jwks.json"),
+                        "--json",
+                    ])
+                return code, json.loads(out.getvalue())
+
+            code, payload = run_attest(signed)
+            bad_code, bad_payload = run_attest(dict(signed, score=100))
+        assert payload["verdict"] == trust.UNSUPPORTED, payload
+        assert code == 1, (code, payload)
+        assert bad_payload["verdict"] == trust.SUSPECT, bad_payload
+        assert bad_code == 1, (bad_code, bad_payload)
+
     # The gate. Patching urlopen mutates the shared urllib module, so it is
     # restored here rather than left for the caller.
     class _FakePeer:
         def __init__(self, body: bytes) -> None:
             self._body = body
 
-        def read(self) -> bytes:
-            return self._body
+        def read(self, size: int = -1) -> bytes:
+            # Sized reads are how the caller enforces its body cap, so the fake
+            # has to honour the argument or the cap goes untested.
+            return self._body if size < 0 else self._body[:size]
 
         def __enter__(self) -> "_FakePeer":
             return self
@@ -267,6 +361,122 @@ def check_trust() -> None:
     assert peers == [{
         "base": "http://peer.example", "returned": 2, "total": 2, "rejected": 1,
     }], peers
+
+    # The ladder fix made UNSUPPORTED reachable from verdict_entry, which
+    # silently changed what this gate's `== SUSPECT` means: a §4.5.1-legal
+    # did:key/SPIFFE peer row now lands there. It must be SERVED - dropping it
+    # would reject every row from a peer that identifies by SPIFFE, the same
+    # over-reach the ladder fix removed - while an injected twin must still be
+    # dropped, because worst-wins outranks an unresolvable scheme.
+    didkey = dict(
+        unresolvable, identifier="urn:air:peer.example:script:didkey", score=10
+    )
+    page2 = json.dumps({
+        "totalResults": 2,
+        "results": [didkey, dict(didkey, description=injected["description"])],
+    }).encode("utf-8")
+    registry.urllib.request.urlopen = lambda *a, **k: _FakePeer(page2)
+    stderr_dk = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(stderr_dk):
+            rows, peers = registry.federated_search(
+                ["http://peer.example"], "anything", None, 5
+            )
+    finally:
+        registry.urllib.request.urlopen = real_urlopen
+    assert [r["identifier"] for r in rows] == [didkey["identifier"]], rows
+    assert peers == [{
+        "base": "http://peer.example", "returned": 2, "total": 2, "rejected": 1,
+    }], peers
+    # The dropped twin's log carries BOTH findings: proof it was the injection
+    # that dropped it, not the scheme we merely could not resolve.
+    assert "identity scheme 'did:key'" in stderr_dk.getvalue(), stderr_dk.getvalue()
+    assert "injection" in stderr_dk.getvalue(), stderr_dk.getvalue()
+
+    # An oversized body is skipped (an unbounded read() against a peer we do
+    # not control is an OOM lever) and so is a wrong-shaped one - and both must
+    # leave a trace, because a silent skip is indistinguishable from a peer
+    # that simply had no hits. The oversized body is VALID JSON on purpose: the
+    # cap is the only thing standing between it and a merged page.
+    oversized = b'{"results": [], "pad": "' + b"x" * trust.MAX_BODY + b'"}'
+    bodies = [oversized, b"[]"]
+    registry.urllib.request.urlopen = lambda *a, **k: _FakePeer(bodies.pop(0))
+    stderr2 = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(stderr2):
+            rows, peers = registry.federated_search(
+                ["http://big.example", "http://wrong.example"], "q", None, 5
+            )
+    finally:
+        registry.urllib.request.urlopen = real_urlopen
+    assert rows == [] and peers == [], (rows, peers)
+    logged = stderr2.getvalue()
+    assert "trust: upstream http://big.example failed" in logged, logged
+    assert "trust: upstream http://wrong.example failed" in logged, logged
+
+    # --url IS the hosting evidence, so a local path cannot be accepted as one:
+    # it used to come back VERIFIED with the URL scheme as the authority.
+    with contextlib.redirect_stderr(io.StringIO()):
+        assert trust.main(["--url", "file:///tmp"]) == 2
+
+    # ...and the catalog path must pay for the OTHER member of _FLAGGED too.
+    # This assert was unwritable before the ladder fix above: no catalog could
+    # produce UNSUPPORTED at all, so `return 1` here was only ever earned by
+    # SUSPECT and dropping UNSUPPORTED from the sum cost nothing.
+    with tempfile.TemporaryDirectory() as td:
+        cat = Path(td) / "cat.json"
+        cat.write_text(json.dumps({"entries": [unresolvable]}), encoding="utf-8")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = trust.main(["--catalog", str(cat), "--json"])
+        doc = json.loads(out.getvalue())
+    assert doc["counts"][trust.UNSUPPORTED] == 1, doc["counts"]
+    assert code == 1, (code, doc["counts"])
+
+    # The host that ANSWERS is the hosting evidence, not the host that was
+    # asked. A 302 to another domain used to be recorded as proof for the
+    # requested name, which made a redirect a VERIFIED forge - and the
+    # same-host leg is here so the fix cannot become "always SUSPECT".
+    class _Redirected:
+        def __init__(self, final: str) -> None:
+            self._final = final
+            self._body = json.dumps({"entries": [bound]}).encode("utf-8")
+
+        def read(self, size: int = -1) -> bytes:
+            return self._body if size < 0 else self._body[:size]
+
+        def geturl(self) -> str:
+            return self._final
+
+        def __enter__(self) -> "_Redirected":
+            return self
+
+        def __exit__(self, *exc: object) -> bool:
+            return False
+
+    def verify_via(final: str) -> dict:
+        real_open = trust.urllib.request.urlopen
+        trust.urllib.request.urlopen = lambda *a, **k: _Redirected(final)
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(
+                io.StringIO()
+            ):
+                code = trust.main(["--url", "https://registry.example", "--json"])
+        finally:
+            trust.urllib.request.urlopen = real_open
+        assert code == (0 if "elsewhere" not in final else 1), (final, code)
+        return json.loads(out.getvalue())
+
+    # Asserted on counts, not on the printed verdict names: the summary line
+    # lists all four, so a substring check would pass either way.
+    ok_run = verify_via("https://registry.example/.well-known/ard.json")
+    assert ok_run["hostedFrom"] == "registry.example", ok_run
+    assert ok_run["counts"][trust.VERIFIED] == 1, ok_run["counts"]
+    bad_run = verify_via("https://elsewhere.example/.well-known/ard.json")
+    assert bad_run["hostedFrom"] == "elsewhere.example", bad_run
+    assert bad_run["counts"][trust.SUSPECT] == 1, bad_run["counts"]
+    assert bad_run["counts"][trust.VERIFIED] == 0, bad_run["counts"]
 
 
 SAMPLES = {

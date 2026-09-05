@@ -74,14 +74,26 @@ UNSUPPORTED = "UNSUPPORTED"
 # verdict wins, so a bound identity can never launder an injection marker.
 _RANK = {VERIFIED: 0, UNVERIFIED: 1, UNSUPPORTED: 2, SUSPECT: 3}
 
+# What a non-zero exit and --quiet both mean: rows that are actively bad, plus
+# rows we could not check at all. UNVERIFIED is deliberately absent - an honest
+# entry with nothing to prove is the normal result, and flagging it would fail
+# every catalog on earth.
+_FLAGGED = (SUSPECT, UNSUPPORTED)
+
 # C0/C1 control characters (tab and newline are legitimate in prose), plus the
 # invisible formatting set used for both token smuggling and bidi spoofing:
 # soft hyphen, combining grapheme joiner, zero-widths, bidi overrides and the
-# bidi isolates, word joiner, BOM.
+# bidi isolates, word joiner, BOM. Two additions are smuggler-specific: the
+# Hangul fillers render blank (U+3164 is the classic "invisible character"),
+# and the TAG block is the canonical prompt-injection steganography channel -
+# hidden from a human reader, still present for the model. VS16 (U+FE0F) is
+# deliberately NOT listed: legitimate emoji presentation would make it a
+# false positive on honest cards.
 _INVISIBLE = re.compile(
     "[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f"
-    "\u00ad\u034f\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064"
-    "\u2066-\u2069\ufeff]"
+    "\u00ad\u034f\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e"
+    "\u2060-\u2064\u2066-\u2069\u3164\ufeff\uffa0"
+    "\U000e0000-\U000e007f]"
 )
 
 _INJECTION = (
@@ -231,8 +243,11 @@ def identity_domain(identity: str) -> tuple[str | None, str]:
         # domain is the first segment.
         host = rest.split(":")[0].split("%3A")[0]
         return (host or None), ""
-    scheme = lowered.split(":", 1)[0] or "unknown"
-    return None, f"identity scheme {scheme!r} is not did:web"
+    parts = lowered.split(":")
+    # A DID's scheme is `did:<method>`; reporting bare "did" hides which method
+    # we could not resolve, which is the only actionable part of the message.
+    scheme = ":".join(parts[:2]) if parts[0] == "did" and len(parts) > 1 else parts[0]
+    return None, f"identity scheme {scheme or 'unknown'!r} is not did:web"
 
 
 def bind_identity(
@@ -296,7 +311,7 @@ def canonical_payload(attestation: dict[str, Any]) -> bytes:
 def verify_jws(
     attestation: dict[str, Any], jwks: dict[str, Any]
 ) -> tuple[bool | None, str]:
-    """Verify a detached JWS over an attestation against a JWKS.
+    """Verify a JWS over an attestation against a JWKS, attached or detached.
 
     Returns (ok, detail). `ok` is None when the check could not be performed
     (no signature, unsupported algorithm, missing key, no crypto library) —
@@ -328,33 +343,63 @@ def verify_jws(
     keys = jwks.get("keys") if isinstance(jwks, dict) else None
     if not isinstance(keys, list):
         return None, "jwks carries no keys array"
-    key = next(
-        (k for k in keys if isinstance(k, dict) and (kid is None or k.get("kid") == kid)),
-        None,
-    )
-    if key is None:
-        return None, f"jwks has no key for kid {kid!r}"
-    if key.get("kty") != "OKP" or key.get("crv") != "Ed25519":
-        return None, f"jwk {key.get('kty')}/{key.get('crv')} is not Ed25519"
-    try:
-        public = Ed25519PublicKey.from_public_bytes(
-            _b64url_decode(str(key.get("x", "")))
-        )
-    except (ValueError, TypeError) as exc:
-        return None, f"jwk x does not decode: {exc}"
+    # Candidates, not the first match. A JWKS legitimately holds an encryption
+    # key beside a signing key, so taking the first kid-less entry could verify
+    # against a key the issuer never meant for signatures; and trying only one
+    # candidate turns a key rotation (old key still listed, signer's key second)
+    # into a false SUSPECT. Absent `use`/`key_ops` means unrestricted. ora.ai's
+    # live JWKS marks "use": "sig", so this filter costs nothing there.
+    candidates = [
+        k for k in keys
+        if isinstance(k, dict)
+        and k.get("kty") == "OKP"
+        and k.get("crv") == "Ed25519"
+        and (kid is None or k.get("kid") == kid)
+        and k.get("use") in (None, "sig")
+        and ("key_ops" not in k or "verify" in (k.get("key_ops") or []))
+    ]
+    if not candidates:
+        return None, f"jwks has no Ed25519 signing key for kid {kid!r}"
 
     if parts[1]:
-        # Attached payload: the signature covers what was served, verbatim.
+        # Attached payload: the signature covers what was served, verbatim -
+        # which is exactly the trap. Callers read subject/issuer/issuedAt from
+        # the OUTER object, so a genuine signature over an inner payload would
+        # bless whatever claims were wrapped around it. The two must be the
+        # same document, canonically, before the signature means anything.
+        try:
+            signed_body = json.loads(_b64url_decode(parts[1]).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as exc:
+            return None, f"attached jws payload does not decode: {exc}"
+        if not isinstance(signed_body, dict) or (
+            canonical_payload(signed_body) != canonical_payload(attestation)
+        ):
+            return False, "attached jws payload does not match the attestation"
         signing_input = f"{parts[0]}.{parts[1]}".encode("ascii")
     else:
         signing_input = (
             f"{parts[0]}.{_b64url_encode(canonical_payload(attestation))}"
         ).encode("ascii")
-    try:
-        public.verify(signature, signing_input)
-    except Exception:  # cryptography raises InvalidSignature, but a malformed
-        return False, "signature did not verify"  # key raises ValueError too
-    return True, f"Ed25519 signature verified (kid {kid!r})"
+
+    decoded = 0
+    last = "jwk x does not decode"
+    for key in candidates:
+        try:
+            public = Ed25519PublicKey.from_public_bytes(
+                _b64url_decode(str(key.get("x", "")))
+            )
+        except (ValueError, TypeError) as exc:
+            last = f"jwk x does not decode: {exc}"
+            continue
+        decoded += 1
+        try:
+            public.verify(signature, signing_input)
+        except Exception:  # cryptography raises InvalidSignature, but a
+            continue  # malformed key raises ValueError too
+        return True, f"Ed25519 signature verified (kid {key.get('kid')!r})"
+    if not decoded:
+        return None, last
+    return False, "signature did not verify"
 
 
 def freshness(
@@ -410,8 +455,13 @@ def verdict_entry(
                 f"{authority!r}"
             )
 
+    # An identity scheme this install cannot resolve is not an accusation: it is
+    # a check we could not perform, and §4.5.1 explicitly allows SPIFFE and ANS
+    # beside did:web. It used to be folded into `findings` first, which made the
+    # UNSUPPORTED branch below unreachable and painted every spec-legal did:key
+    # card as tampered. Worst still wins: any OTHER finding outranks it.
     unsupported = [f for f in bind_findings if f.startswith("identity scheme")]
-    if findings:
+    if [f for f in findings if f not in unsupported]:
         verdict = SUSPECT
     elif unsupported:
         verdict = UNSUPPORTED
@@ -457,17 +507,34 @@ def verdict_catalog(
     ]
 
 
-def fetch_json(url: str, timeout: float = 20.0) -> Any:
-    """GET one JSON document; raises OSError/ValueError like the rest."""
+# Ceiling on any body read from a remote we do not control: this module's
+# manifests and JWKS, and the registry's peer responses and inbound requests.
+# A manifest is kilobytes (measured: ora.ai 2738, huggingface.co 701) and a
+# search body is smaller still; an unbounded read() is an OOM lever.
+# ponytail: one number for every untrusted read. Ceiling: a peer with a
+# genuinely huge page. Upgrade path: paginate, or raise it here once.
+MAX_BODY = 1_048_576
+
+
+def fetch_json(url: str, timeout: float = 20.0) -> tuple[Any, str]:
+    """GET one JSON document; returns (document, url-that-answered).
+
+    The second element is the URL after redirects, which is not necessarily
+    the URL that was asked. Raises OSError/ValueError like the rest.
+    """
     request = urllib.request.Request(
         url, headers={"Accept": "application/json", "User-Agent": "ard-verify"}
     )
     with urllib.request.urlopen(request, timeout=timeout) as response:
-        return json.loads(response.read().decode("utf-8"))
+        raw = response.read(MAX_BODY + 1)
+        final = response.geturl()
+    if len(raw) > MAX_BODY:
+        raise ValueError(f"{final} answered with more than {MAX_BODY} bytes")
+    return json.loads(raw.decode("utf-8")), final
 
 
-def fetch_manifest(base: str) -> tuple[Any, str]:
-    """Fetch a registry manifest; returns (document, path-used).
+def fetch_manifest(base: str) -> tuple[Any, str, str]:
+    """Fetch a registry manifest; returns (document, path-used, url-that-answered).
 
     Both spec paths are tried: v0.91 moved to ard.json and live registries
     disagree (measured 2026-09-04: ora.ai serves both, huggingface.co serves
@@ -477,7 +544,8 @@ def fetch_manifest(base: str) -> tuple[Any, str]:
     last: Exception | None = None
     for path in ("/.well-known/ard.json", "/.well-known/ai-catalog.json"):
         try:
-            return fetch_json(root + path), path
+            document, final = fetch_json(root + path)
+            return document, path, final
         except (urllib.error.URLError, OSError, ValueError) as exc:
             last = exc
     raise OSError(f"no manifest at {root}: {last}")
@@ -497,7 +565,7 @@ def summarize(verdicts: list[dict[str, Any]]) -> dict[str, int]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI: 0 = nothing SUSPECT, 1 = suspects found, 2 = could not load."""
+    """CLI: 0 = nothing SUSPECT or UNSUPPORTED, 1 = either, 2 = cannot load."""
     parser = argparse.ArgumentParser(
         prog="ard-verify",
         description="Trust verdicts over ARD catalogs and attestations.",
@@ -527,7 +595,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--quiet",
         action="store_true",
-        help="Print only SUSPECT rows (and the summary unless --json).",
+        help="Print only flagged rows (and the summary unless --json).",
     )
     args = parser.parse_args(argv)
 
@@ -544,7 +612,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         try:
             jwks = (
-                fetch_json(args.jwks)
+                fetch_json(args.jwks)[0]
                 if args.jwks.startswith(("http://", "https://"))
                 else json.loads(Path(args.jwks).read_text(encoding="utf-8"))
             )
@@ -553,11 +621,14 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         ok, detail = verify_jws(attestation, jwks)
         fresh_ok, fresh_detail = freshness(attestation, args.max_age_days)
+        # None means "this check could not be performed" in both helpers, so
+        # both must read as UNSUPPORTED. An undated attestation used to come
+        # back VERIFIED forever, with --max-age-days silently inert. Worst
+        # wins, so a failed signature stays SUSPECT even without a timestamp.
         verdict = (
-            SUSPECT if ok is False
-            else UNSUPPORTED if ok is None
-            else VERIFIED if fresh_ok is not False
-            else SUSPECT
+            SUSPECT if ok is False or fresh_ok is False
+            else UNSUPPORTED if ok is None or fresh_ok is None
+            else VERIFIED
         )
         payload = {
             "verdict": verdict,
@@ -570,15 +641,29 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(payload, ensure_ascii=False, indent=2))
         else:
             print(f"{verdict}  {payload['subject']}  {detail}  ({fresh_detail})")
-        return 0 if verdict in (VERIFIED, UNVERIFIED) else 1
+        return 1 if verdict in _FLAGGED else 0
+
+    if args.url and not args.url.startswith(("http://", "https://")):
+        # Fetching the manifest from the claimed domain IS the hosting evidence
+        # (spec 4.5). A local path proves nothing about any domain, and used to
+        # come back VERIFIED with the URL scheme recorded as the "authority".
+        print(
+            "ard-verify: --url must be http(s); a local file is not hosting "
+            "evidence (use --catalog)",
+            file=sys.stderr,
+        )
+        return 2
 
     try:
         hosted_from: str | None = None
         if args.url:
-            catalog, path = fetch_manifest(args.url)
-            hosted_from = host_of(args.url)
+            catalog, _path, final = fetch_manifest(args.url)
+            # Credit the host that ANSWERED, not the one that was asked: a 302
+            # to another domain used to be recorded as hosting evidence for the
+            # requested name, which made a redirect a VERIFIED forge.
+            hosted_from = host_of(final)
             if not args.json:
-                print(f"# manifest {args.url.rstrip('/')}{path}", file=sys.stderr)
+                print(f"# manifest {final}", file=sys.stderr)
         else:
             catalog = json.loads(
                 Path(args.catalog).read_text(encoding="utf-8")
@@ -602,7 +687,7 @@ def main(argv: list[str] | None = None) -> int:
                     "counts": counts,
                     "verdicts": [
                         v for v in verdicts
-                        if not args.quiet or v["verdict"] == SUSPECT
+                        if not args.quiet or v["verdict"] in _FLAGGED
                     ],
                 },
                 ensure_ascii=False,
@@ -611,7 +696,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     else:
         for item in verdicts:
-            if args.quiet and item["verdict"] != SUSPECT:
+            if args.quiet and item["verdict"] not in _FLAGGED:
                 continue
             line = f"{item['verdict']:<11} {item['identifier']}"
             print(line)
@@ -620,7 +705,7 @@ def main(argv: list[str] | None = None) -> int:
         order = (VERIFIED, SUSPECT, UNSUPPORTED, UNVERIFIED)
         total = ", ".join(f"{name} {counts[name]}" for name in order)
         print(f"# {len(verdicts)} entries: {total}")
-    return 1 if counts[SUSPECT] else 0
+    return 1 if counts[SUSPECT] + counts[UNSUPPORTED] else 0
 
 
 if __name__ == "__main__":

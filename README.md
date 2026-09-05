@@ -170,7 +170,7 @@ curl -s 'http://127.0.0.1:8390/inspect?identifier=urn:air:myhost.example.com:scr
 # 6. Static manifest (for crawlers / federation)
 curl -s http://127.0.0.1:8390/.well-known/ard.json
 
-# 7. Verdict its trust (exit 1 if anything came back SUSPECT)
+# 7. Verdict its trust (exit 1 if anything came back SUSPECT or UNSUPPORTED)
 python3 -m ard_kit.trust --catalog ai-catalog.json --quiet
 ```
 
@@ -393,16 +393,18 @@ answers the other question, per entry:
 | Verdict | Meaning |
 |---------|---------|
 | `VERIFIED` | Evidence beyond the entry's own text: the manifest was fetched from the domain its URNs claim, and its `trustManifest.identity` binds to that same domain. |
-| `UNSUPPORTED` | A check was asked for that this install cannot perform — a SPIFFE or ANS identity, or a detached JWS with no `cryptography` importable. |
+| `UNSUPPORTED` | A check was asked for that this install cannot perform — an identity the spec allows but nothing here can resolve (`did:key`, SPIFFE, ANS), or a detached JWS with no `cryptography` importable. Not an accusation: SUSPECT is. |
 | `UNVERIFIED` | Nothing wrong, nothing proven. The normal verdict for a local catalog, where the entry is the only witness to itself. |
 | `SUSPECT` | A concrete reason not to believe it, and the findings name it: an injection marker, an invisible or control character, a field padded past its ceiling, shell chaining inside `metadata.invoke`, a URL scheme the catalog has no business carrying, or an identity that does not match the URN authority. |
 
 The worst verdict wins per entry, so a correctly bound identity cannot
 launder an injection marker. Every ceiling and marker list was calibrated
-against a live 1706-entry catalog before shipping: its single SUSPECT is a
-real defect — raw control bytes a script's docstring carried into the catalog
-— and honest content comes back clean, which is what makes a SUSPECT
-actionable instead of noise. Two rules were loosened by that measurement —
+against the station's live catalog (~1700 entries, regenerated hourly)
+before shipping: the one SUSPECT it turned up was a real defect — two raw
+control bytes a script's docstring carried into the catalog — since fixed at
+the source, so the catalog now comes back clean. Nothing verdicts
+UNSUPPORTED, which is what makes a SUSPECT actionable instead of noise. Two
+rules were loosened by that measurement —
 `\bexec\b` fires on the ordinary `bash -lc 'exec $HOME/…/run.sh'` launcher
 line, and a 200-char list cap fired on real `representativeQueries` — and
 `selfcheck.py` pins both loosenings with an honest entry that must come back
@@ -423,10 +425,10 @@ ard-verify --attestation attestation.json --jwks https://ora.ai/.well-known/jwks
 
 `--catalog`, `--url` and `--attestation` are mutually exclusive and one is
 required. `--max-age-days` (default 90) rejects a stale attestation, `--json`
-emits `{source, hostedFrom, counts, verdicts}`, `--quiet` prints only SUSPECT
-rows. Exit is 0 when nothing came back SUSPECT, 1 when something did, 2 when
-the source could not be loaded — so it drops into a CI step or a pre-run gate
-unchanged.
+emits `{source, hostedFrom, counts, verdicts}`, `--quiet` prints only the
+flagged rows (SUSPECT and UNSUPPORTED). Exit is 0 when every row came back
+VERIFIED or UNVERIFIED, 1 when anything did not, 2 when the source could not
+be loaded — so it drops into a CI step or a pre-run gate unchanged.
 
 Federation enforces the same verdicts without being asked: `--upstreams`
 screens every peer row and **drops** the SUSPECT ones, naming each on stderr.

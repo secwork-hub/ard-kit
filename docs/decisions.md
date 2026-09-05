@@ -316,8 +316,14 @@ conformance fix.
   row that verdicts SUSPECT is dropped, not annotated: a peer's `displayName`
   and `description` reach the caller's context verbatim, so an annotated row
   would still be an injection path. Rows with no `trustManifest` stay
-  UNVERIFIED and pass - a catalog is its own only witness. Each peer reports
-  `{base, returned, total, rejected}`, so what was withheld is visible.
+  UNVERIFIED and pass - a catalog is its own only witness. So does a row that
+  verdicts UNSUPPORTED: the gate compares against SUSPECT alone rather than
+  the `_FLAGGED` pair the CLI exits on, and that is load-bearing, not an
+  omission - §4.5.1 permits a did:key, SPIFFE or ANS identity, and dropping
+  UNSUPPORTED would reject every row from a peer that identifies by anything
+  but did:web. Worst-wins still makes an injected did:key row SUSPECT, so the
+  screen keeps its teeth. Each peer reports `{base, returned, total,
+  rejected}`, so what was withheld is visible.
 - A merged page carries no `pageToken`, and a cursor sent with
   `federation != none` is a 400. Merged peer ordering is not stable between
   requests, so a cursor over it would be a promise the server cannot keep.

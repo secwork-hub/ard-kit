@@ -362,9 +362,12 @@ def federated_search(
         # of the wrong shape must skip, not take down the local search.
         try:
             with urllib.request.urlopen(req, timeout=3) as resp:
-                payload = json.loads(resp.read().decode("utf-8"))
+                raw = resp.read(trust.MAX_BODY + 1)
+            if len(raw) > trust.MAX_BODY:
+                raise ValueError(f"answered with more than {trust.MAX_BODY} bytes")
+            payload = json.loads(raw.decode("utf-8"))
             if not isinstance(payload, dict):
-                continue
+                raise ValueError("answered with a non-object body")
             returned = 0
             rejected = 0
             for result in payload.get("results") or []:
@@ -377,6 +380,17 @@ def federated_search(
                 # conformance-validated and has no room for a verdict field.
                 # Rows without a trustManifest stay UNVERIFIED and pass: an
                 # honest peer is not punished for having nothing to prove.
+                # Nor for having something we cannot check: UNSUPPORTED (a
+                # did:key/SPIFFE/ANS identity, §4.5.1-legal but unresolvable
+                # offline) is served, not dropped. Only SUSPECT is an
+                # accusation, and worst-wins still makes an injected
+                # did:key row SUSPECT, so the screen keeps its teeth.
+                # ponytail: this is `== SUSPECT`, not `in trust._FLAGGED`, and
+                # that is load-bearing rather than an oversight - dropping
+                # UNSUPPORTED would silently reject every row from a peer that
+                # identifies by SPIFFE. Upgrade path: revisit when a resolver
+                # for SPIFFE/ANS lands and UNSUPPORTED stops meaning "spec
+                # allows it, we cannot check it".
                 verdict = trust.verdict_entry(result)
                 if verdict["verdict"] == trust.SUSPECT:
                     rejected += 1
@@ -407,7 +421,14 @@ def federated_search(
                 "total": max(claimed, returned),
                 "rejected": rejected,
             })
-        except (urllib.error.URLError, OSError, ValueError):
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            # One line per dead upstream. Without it a peer that never answered
+            # is indistinguishable from a peer that simply had no hits, and the
+            # SUSPECT-drop path above already logs - silence here is a gap.
+            print(
+                f"trust: upstream {base.rstrip('/')} failed: {exc}",
+                file=sys.stderr,
+            )
             continue
     return merged, peers
 
@@ -682,9 +703,9 @@ def make_handler(
                 length = int(self.headers.get("Content-Length", 0))
             except ValueError:
                 return None
-            # ponytail: 1 MiB cap — search bodies are small; raise if a legit
-            # client ever needs more. Also rejects negative/absurd lengths.
-            if not 0 <= length <= 1_048_576:
+            # The same ceiling as every other untrusted read; also rejects
+            # negative/absurd lengths.
+            if not 0 <= length <= trust.MAX_BODY:
                 return None
             try:
                 return json.loads(self.rfile.read(length) or b"{}")

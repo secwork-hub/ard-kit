@@ -43,7 +43,7 @@ URN, 501 = no sidecar (fall back to reading the script).
 ## Verify before you run
 
 ```bash
-ard-verify --catalog ai-catalog.json --quiet  # exit 1 = a SUSPECT row
+ard-verify --catalog ai-catalog.json --quiet  # exit 1 = a SUSPECT or UNSUPPORTED row
 ard-verify --url https://registry.example     # proves hosting
 ```
 
