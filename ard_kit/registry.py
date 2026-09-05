@@ -106,6 +106,24 @@ def _tokens(text: str) -> set[str]:
     }
 
 
+def _field_text(value: Any) -> str:
+    """Coerce one catalog field to searchable text without raising.
+
+    A local catalog is operator-authored, but load_catalog does no shape
+    validation, so a hand-edited or truncated entry can carry a non-str
+    displayName or a list with non-str items. _tokens() calls text.lower() and
+    " ".join() assumes an iterable of str; either raises straight out of
+    score_entry, through search_catalog/explore_facets, and on the MCP lane out
+    of serve() - killing the process. Fold the one bad field to "" so a
+    malformed entry scores 0 instead of taking down the whole query.
+    """
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (list, tuple)):
+        return " ".join(v for v in value if isinstance(v, str))
+    return ""
+
+
 def score_entry(entry: dict[str, Any], query_tokens: set[str]) -> float:
     """Score an entry against query tokens; higher = better match.
 
@@ -114,11 +132,11 @@ def score_entry(entry: dict[str, Any], query_tokens: set[str]) -> float:
     re-deciding ties and margins of ≤0.056. See the module docstring.
     """
     fields = [
-        (entry.get("displayName", ""), 3.0),
-        (entry.get("description", ""), 2.0),
-        (" ".join(entry.get("aliases", [])), 2.0),
-        (" ".join(entry.get("tags", [])), 2.0),
-        (" ".join(entry.get("representativeQueries", [])), 1.5),
+        (_field_text(entry.get("displayName")), 3.0),
+        (_field_text(entry.get("description")), 2.0),
+        (_field_text(entry.get("aliases")), 2.0),
+        (_field_text(entry.get("tags")), 2.0),
+        (_field_text(entry.get("representativeQueries")), 1.5),
     ]
     score = 0.0
     for text, weight in fields:

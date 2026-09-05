@@ -596,11 +596,106 @@ SAMPLES = {
 }
 
 
+def check_robust_catalog() -> None:
+    """A malformed local catalog degrades per-entry; it never kills a lane.
+
+    load_catalog does no shape validation, so a hand-edited or truncated
+    ai-catalog.json can carry a non-str displayName or a list with non-str
+    items. score_entry's _tokens()/join used to raise straight out through
+    search_catalog and explore_facets; on the MCP lane that exception walked
+    out of serve()'s read loop and killed the ard-mcp process, taking every
+    other tool call with it. Three guards get an assert each: the scorer folds
+    a bad field to "" (the entry scores 0, the query still answers), serve()
+    turns any handler exception into a JSON-RPC -32603 and stays up for the
+    next request, and ard_inspect rejects a non-dict sidecar value as a tool
+    error instead of raising out of {**schema}.
+    """
+    sys.path.insert(0, str(HERE))
+    from ard_kit import mcp_server
+    from ard_kit.registry import explore_facets, search_catalog
+
+    bad = {"entries": [
+        {"identifier": "urn:x:int_name", "displayName": 123,
+         "description": "alpha beta"},
+        {"identifier": "urn:x:int_alias", "displayName": "alpha",
+         "aliases": [1, 2], "tags": ["beta"]},
+        {"identifier": "urn:x:null_tags", "displayName": "alpha", "tags": None},
+        {"identifier": "urn:x:clean", "displayName": "alpha beta gamma",
+         "description": "clean entry", "tags": ["alpha"]},
+    ]}
+    # No raise: malformed fields fold to "", so the clean tokens still rank.
+    total, hits, _ = search_catalog(bad, "alpha beta", None, 10)
+    assert total >= 1, (total, hits)
+    assert any(h["identifier"] == "urn:x:clean" for h in hits), hits
+    # explore_facets runs the same scorer over the matched set.
+    facets = explore_facets(bad, "alpha", None, [{"field": "type"}])
+    assert "type" in facets, facets
+
+    with tempfile.TemporaryDirectory() as tmp:
+        cat = Path(tmp) / "ai-catalog.json"
+        cat.write_text(json.dumps(bad), encoding="utf-8")
+        # The MCP lane end to end: a search over the malformed catalog is
+        # answered, and the ping after it is answered too - if serve() had
+        # died on the bad entry, id 2 would never come back.
+        reqs = "".join(
+            json.dumps(r) + "\n" for r in (
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                 "params": {"name": "ard_search",
+                            "arguments": {"text": "alpha beta"}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "ping"},
+            )
+        )
+        out = io.StringIO()
+        assert mcp_server.serve(io.StringIO(reqs), out, cat) == 0
+        lines = [json.loads(x) for x in out.getvalue().splitlines() if x.strip()]
+        assert [r.get("id") for r in lines] == [1, 2], lines
+        assert "result" in lines[0], lines[0]
+
+        # ard_inspect on a non-dict sidecar value: clean tool error, not a
+        # TypeError out of {identifier, **schema}.
+        cat.with_suffix(".inspect.json").write_text(
+            json.dumps({"urn:x:clean": "not-an-object"}), encoding="utf-8"
+        )
+        res = mcp_server.call_tool(
+            "ard_inspect", {"identifier": "urn:x:clean"}, cat
+        )
+        assert res.get("isError") is True, res
+
+    # serve()'s boundary in isolation: whatever a handler raises becomes a
+    # -32603 against that request's id, and the loop stays up for the next.
+    orig = mcp_server.handle_request
+
+    def boom(request, catalog_path):
+        if request.get("method") == "boom":
+            raise RuntimeError("handler exploded")
+        return orig(request, catalog_path)
+
+    mcp_server.handle_request = boom
+    try:
+        reqs = "".join(
+            json.dumps(r) + "\n" for r in (
+                {"jsonrpc": "2.0", "id": 7, "method": "boom"},
+                {"jsonrpc": "2.0", "id": 8, "method": "ping"},
+            )
+        )
+        out = io.StringIO()
+        assert mcp_server.serve(
+            io.StringIO(reqs), out, Path("nonexistent-catalog.json")
+        ) == 0
+        lines = [json.loads(x) for x in out.getvalue().splitlines() if x.strip()]
+        assert [r.get("id") for r in lines] == [7, 8], lines
+        assert lines[0]["error"]["code"] == -32603, lines[0]
+        assert "result" in lines[1], lines[1]
+    finally:
+        mcp_server.handle_request = orig
+
+
 def main() -> int:
     check_versions()
     check_shorten()
     check_keywords()
     check_trust()
+    check_robust_catalog()
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         scripts = root / "scripts"
@@ -2026,7 +2121,8 @@ def main() -> int:
         "selfcheck OK: catalogize -> urn:air entries (py/sh/skill/mcp) + inspect sidecar, "
         "ranking, manifest advert, explore facets, /search + /agents paging, "
         "/inspect, bearer auth, MCP front, federation, declared entry points, "
-        "package.json bin support (string, scoped, object), root .mcp.json lane"
+        "package.json bin support (string, scoped, object), root .mcp.json lane, "
+        "malformed-catalog per-entry degradation + serve() -32603 containment"
     )
     return 0
 

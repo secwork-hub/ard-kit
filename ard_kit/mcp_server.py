@@ -219,7 +219,10 @@ def call_tool(
             # not broken.
             return _result({"error": "no inspect sidecar next to catalog"}, True)
         schema = schemas.get(identifier) if isinstance(schemas, dict) else None
-        if schema is None:
+        # Not `is None`: a sidecar value that is present but not an object (a
+        # str/list from a hand-edited or corrupt .inspect.json) would reach
+        # {**schema} and raise TypeError out of serve(). Treat it as unknown.
+        if not isinstance(schema, dict):
             return _result({"error": f"unknown identifier: {identifier}"}, True)
         return _result({"identifier": identifier, **schema})
 
@@ -318,7 +321,23 @@ def serve(stream_in: TextIO, stream_out: TextIO, catalog_path: Path) -> int:
                 "error": {"code": -32600, "message": "invalid request"},
             })
             continue
-        response = handle_request(request, catalog_path)
+        try:
+            response = handle_request(request, catalog_path)
+        except Exception as exc:  # one bad request must not kill the lane
+            # A handler exception (e.g. a malformed catalog field reaching
+            # score_entry before it was coerced, or any future tool bug) used
+            # to walk straight out of this read loop and kill the ard-mcp
+            # process, dropping every other tool call with it. JSON-RPC 2.0
+            # -32603: contain it to the one request, log on stderr (stdout is
+            # the protocol channel), and stay up for the next line.
+            print(
+                f"ard-mcp: internal error on request: {exc!r}", file=sys.stderr
+            )
+            response = {
+                "jsonrpc": "2.0",
+                "id": request.get("id"),
+                "error": {"code": -32603, "message": "internal error"},
+            }
         if response is not None:
             _write(stream_out, response)
     return 0
