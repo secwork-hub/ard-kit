@@ -604,17 +604,24 @@ def check_robust_catalog() -> None:
     items. score_entry's _tokens()/join used to raise straight out through
     search_catalog and explore_facets; on the MCP lane that exception walked
     out of serve()'s read loop and killed the ard-mcp process, taking every
-    other tool call with it. Four guards get an assert each: the scorer folds
-    a bad field to "" (the entry scores 0, the query still answers), serve()
-    turns any handler exception into a JSON-RPC -32603 and stays up for the
-    next request, ard_inspect rejects a non-dict sidecar value as a tool
-    error instead of raising out of {**schema}, and the HTTP lane's
-    do_GET/do_POST boundary turns a non-object catalog into a clean 500
-    instead of a dropped connection.
+    other tool call with it. Five guards get an assert each: the scorer folds
+    a bad field to "" (the entry scores 0, the query still answers),
+    _dict_entries drops a malformed ROW (a null/str/number where an entry
+    object belongs) so one corrupt row cannot lose every good row on /search,
+    /explore, /agents and the manifest, serve() turns any handler exception
+    into a JSON-RPC -32603 and stays up for the next request, ard_inspect
+    rejects a non-dict sidecar value as a tool error instead of raising out of
+    {**schema}, and the HTTP lane's do_GET/do_POST boundary turns a non-object
+    catalog into a clean 500 instead of a dropped connection.
     """
     sys.path.insert(0, str(HERE))
     from ard_kit import mcp_server
-    from ard_kit.registry import explore_facets, make_handler, search_catalog
+    from ard_kit.registry import (
+        explore_facets,
+        list_agents,
+        make_handler,
+        search_catalog,
+    )
 
     bad = {"entries": [
         {"identifier": "urn:x:int_name", "displayName": 123,
@@ -632,6 +639,41 @@ def check_robust_catalog() -> None:
     # explore_facets runs the same scorer over the matched set.
     facets = explore_facets(bad, "alpha", None, [{"field": "type"}])
     assert "type" in facets, facets
+
+    # Malformed ROWS, not fields: a null/str/number/list where an entry object
+    # belongs. load_catalog does no shape validation and re-reads every
+    # request, so one corrupt row used to raise AttributeError out of
+    # search_catalog/explore_facets/list_agents (entry.get/entry.items) and
+    # lose EVERY good row on /search, /explore, /agents and MCP ard_search -
+    # while ard_verify in the same server skipped it. _dict_entries now drops
+    # non-dict rows on all four read sites, so the good rows survive and the
+    # registry honours one degradation contract. A regression re-raises here.
+    bad_rows = {"entries": [
+        {"identifier": "urn:x:a", "displayName": "alpha",
+         "type": "text/x-python"},
+        None,
+        "junk",
+        42,
+        ["not-an-entry"],
+        {"identifier": "urn:x:b", "displayName": "beta",
+         "type": "text/x-python"},
+    ]}
+    total, hits, _ = search_catalog(bad_rows, "alpha beta", None, 10)
+    assert total == 2, (total, hits)
+    assert {h["identifier"] for h in hits} == {"urn:x:a", "urn:x:b"}, hits
+    # A text query reaches score_entry on every row: this is the exact path
+    # that crashed /explore when it carried query.text (facets alone masked it
+    # because _term_values already guarded non-dict).
+    facets = explore_facets(bad_rows, "alpha", None, [{"field": "type"}])
+    assert facets.get("type", {}).get("buckets"), facets
+    # list_agents iterates entry.get()/entry.items() - the /agents crash path.
+    ltotal, lpage, _ = list_agents(bad_rows, {}, "identifier", 10)
+    assert ltotal == 2, (ltotal, lpage)
+    assert all(isinstance(r, dict) for r in lpage), lpage
+    # A non-list `entries` yields no rows rather than raising, matching
+    # trust.verdict_catalog and ard_verify.
+    assert search_catalog({"entries": "corrupt"}, "alpha", None, 10)[0] == 0
+    assert search_catalog({"entries": None}, "alpha", None, 10)[0] == 0
 
     with tempfile.TemporaryDirectory() as tmp:
         cat = Path(tmp) / "ai-catalog.json"
@@ -732,6 +774,51 @@ def check_robust_catalog() -> None:
                     raise AssertionError(
                         f"{url} answered 2xx on a non-object catalog"
                     )
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    # The HTTP lane end to end for a bad-ROW catalog (an object, so NOT the
+    # non-object 500 case above): /search and /agents serve the good rows, and
+    # the manifest route - which prepends the self-advert via list concat and
+    # so used to TypeError on a non-list `entries` - serves 200 with every
+    # non-dict row stripped. This is the only coverage for that fourth site.
+    with tempfile.TemporaryDirectory() as tmp:
+        row_cat = Path(tmp) / "ai-catalog.json"
+        row_cat.write_text(json.dumps(bad_rows), encoding="utf-8")
+        httpd = ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            make_handler(row_cat, "localhost", "http://127.0.0.1", []),
+        )
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            hbase = f"http://127.0.0.1:{httpd.server_address[1]}"
+            with urllib.request.urlopen(
+                hbase + "/agents?pageSize=10", timeout=5
+            ) as r:
+                agents = json.loads(r.read())
+            assert agents["total"] == 2, agents
+            assert all(isinstance(i, dict) for i in agents["items"]), agents
+            sreq = urllib.request.Request(
+                hbase + "/search",
+                data=json.dumps({"query": {"text": "alpha beta"},
+                                 "federation": "none"}).encode(),
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(sreq, timeout=5) as r:
+                search = json.loads(r.read())
+            assert search["totalResults"] == 2, search
+            with urllib.request.urlopen(
+                hbase + "/.well-known/ard.json", timeout=5
+            ) as r:
+                manifest = json.loads(r.read())
+            # self-advert prepended + the 2 good rows; no null/str/int/list
+            # survives into the document served to peers.
+            assert all(
+                isinstance(e, dict) for e in manifest["entries"]
+            ), manifest
+            assert len(manifest["entries"]) == 3, manifest
         finally:
             httpd.shutdown()
             httpd.server_close()

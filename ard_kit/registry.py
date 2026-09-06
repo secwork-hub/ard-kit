@@ -124,6 +124,35 @@ def _field_text(value: Any) -> str:
     return ""
 
 
+def _dict_entries(catalog: dict[str, Any]) -> list[dict[str, Any]]:
+    """The catalog's entry rows that are objects, in catalog order.
+
+    _field_text folds a malformed FIELD to "" so one bad value scores 0
+    instead of taking down the query; this is the sibling guard for a
+    malformed ROW. load_catalog does no shape validation and the catalog is
+    re-read every request, so a truncated write or a hand-edit can leave a
+    null/str/number where an entry object belongs. Iterating that and calling
+    entry.get()/entry.items() raises AttributeError out of search_catalog,
+    explore_facets and list_agents (and a non-list `entries` raises TypeError
+    out of the manifest route's list concat): one corrupt row then loses EVERY
+    good row on /search, /explore, /agents and MCP ard_search, while
+    ard_verify, trust.verdict_catalog and federated_search in the same process
+    already skip it. Skip it here too, so every lane that reads the local
+    catalog honours one degradation contract.
+
+    A non-object CATALOG (top-level []/null/"x"/42) still raises at
+    catalog.get() below and is contained to a clean 500 by the lane: that is a
+    server misconfiguration, an honest 500, not a per-row defect (the 82488cb
+    decision). Only content INSIDE an object catalog degrades - a non-list
+    `entries` yields no rows, and non-dict rows are dropped, exactly as
+    trust.verdict_catalog already does.
+    """
+    entries = catalog.get("entries", [])
+    if not isinstance(entries, list):
+        return []
+    return [entry for entry in entries if isinstance(entry, dict)]
+
+
 def score_entry(entry: dict[str, Any], query_tokens: set[str]) -> float:
     """Score an entry against query tokens; higher = better match.
 
@@ -165,7 +194,7 @@ def search_catalog(
     """
     qtokens = _tokens(text)
     results = []
-    for entry in catalog.get("entries", []):
+    for entry in _dict_entries(catalog):
         if type_filter and entry.get("type") not in type_filter:
             continue
         s = score_entry(entry, qtokens) if qtokens else 0.0
@@ -294,7 +323,7 @@ def explore_facets(
     qtokens = _tokens(text)
     matched = [
         entry
-        for entry in catalog.get("entries", [])
+        for entry in _dict_entries(catalog)
         if not (type_filter and entry.get("type") not in type_filter)
         and (not qtokens or score_entry(entry, qtokens) > 0)
     ]
@@ -558,7 +587,7 @@ def list_agents(
     """
     field, reverse = parse_order_by(order_by)
     rows = []
-    for entry in catalog.get("entries", []):
+    for entry in _dict_entries(catalog):
         types = filters.get("type")
         if types and entry.get("type") not in types:
             continue
@@ -721,7 +750,7 @@ def make_handler(
                 catalog = {
                     **catalog,
                     "entries": [registry_entry(domain, public_url)]
-                    + catalog.get("entries", []),
+                    + _dict_entries(catalog),
                 }
                 self._send(200, catalog)
             elif self.path == "/inspect" or self.path.startswith("/inspect?"):
