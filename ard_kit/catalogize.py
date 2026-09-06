@@ -889,9 +889,16 @@ def catalog_directory(
         if _skipped(filepath):
             continue
 
-        docstring = _shell_docstring(
-            filepath.read_text(encoding="utf-8", errors="replace")
-        )
+        try:
+            text = filepath.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            # _skipped() tested is_file()/stat() a moment ago, both of which
+            # succeed on a file the eventual read is denied - the same race
+            # the SKILL.md lane below guards. One unreadable script must skip,
+            # not abort the whole ingestion run.
+            print(f"ard-catalogize: skipping {filepath}: {exc}", file=sys.stderr)
+            continue
+        docstring = _shell_docstring(text)
         short_desc = _shorten(docstring) or filepath.stem.replace(
             "_", " "
         ).replace("-", " ").capitalize()

@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agentic-ard-kit"
-version = "0.19.4"
+version = "0.19.5"
 description = "Self-hosted Agentic Resource Discovery over local scripts, agent skills and MCP servers."
 readme = "README.md"
 requires-python = ">=3.10"

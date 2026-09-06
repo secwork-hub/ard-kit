@@ -928,6 +928,56 @@ def main() -> int:
             "urn:air:localhost:script:scripts:tool"
         ], bad_catalog["entries"]
 
+        # 0c, shell lane: catalog_directory reads every *.sh with the same
+        # skip-don't-abort contract the manifest readers above honour - one
+        # unreadable script must cost that script, never the whole run. The
+        # natural trigger (chmod 000) is the non-portable fixture 0c warns
+        # about, and 0c's directory trick fails _skipped()'s is_file() gate
+        # before the read is reached, so this forces the OSError the guard
+        # catches by monkeypatching Path.read_text for one marker file - the
+        # boom idiom serve()'s -32603 guard uses - restored in finally. The
+        # good sibling in the same dir must still come back indexed.
+        from ard_kit.catalogize import catalog_directory
+
+        sh_ws = root / "shguard"
+        (sh_ws / "scripts").mkdir(parents=True)
+        sh_pad = (
+            "# pad past the 100-byte junk floor so the scanner indexes it\n" * 2
+        )
+        (sh_ws / "scripts" / "good.sh").write_text(
+            "#!/usr/bin/env bash\n"
+            "# A readable shell script the scan must still index.\n" + sh_pad,
+            encoding="utf-8",
+        )
+        secret_sh = sh_ws / "scripts" / "secret.sh"
+        secret_sh.write_text(
+            "#!/usr/bin/env bash\n"
+            "# An unreadable shell script the scan must skip, not die on.\n"
+            + sh_pad,
+            encoding="utf-8",
+        )
+        orig_read_text = Path.read_text
+
+        def deny_secret(self, *args, **kwargs):
+            if self.name == "secret.sh":
+                raise OSError(13, "Permission denied")
+            return orig_read_text(self, *args, **kwargs)
+
+        Path.read_text = deny_secret
+        shbuf = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(shbuf):
+                sh_entries, _ = catalog_directory(
+                    sh_ws / "scripts", sh_ws, "localhost"
+                )
+        finally:
+            Path.read_text = orig_read_text
+        sh_ids = [e["identifier"] for e in sh_entries]
+        assert "urn:air:localhost:script:scripts:good.sh" in sh_ids, sh_ids
+        assert not any("secret" in i for i in sh_ids), sh_ids
+        shsaid = shbuf.getvalue()
+        assert "skipping" in shsaid and str(secret_sh) in shsaid, shsaid
+
         # 0d. A publisher-declared name is one segment, never catalog
         # structure. [project.scripts] keys cannot carry a separator this
         # far - _TOML_KEY's key charset is exactly the slug-safe set - but
