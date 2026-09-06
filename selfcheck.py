@@ -604,15 +604,17 @@ def check_robust_catalog() -> None:
     items. score_entry's _tokens()/join used to raise straight out through
     search_catalog and explore_facets; on the MCP lane that exception walked
     out of serve()'s read loop and killed the ard-mcp process, taking every
-    other tool call with it. Three guards get an assert each: the scorer folds
+    other tool call with it. Four guards get an assert each: the scorer folds
     a bad field to "" (the entry scores 0, the query still answers), serve()
     turns any handler exception into a JSON-RPC -32603 and stays up for the
-    next request, and ard_inspect rejects a non-dict sidecar value as a tool
-    error instead of raising out of {**schema}.
+    next request, ard_inspect rejects a non-dict sidecar value as a tool
+    error instead of raising out of {**schema}, and the HTTP lane's
+    do_GET/do_POST boundary turns a non-object catalog into a clean 500
+    instead of a dropped connection.
     """
     sys.path.insert(0, str(HERE))
     from ard_kit import mcp_server
-    from ard_kit.registry import explore_facets, search_catalog
+    from ard_kit.registry import explore_facets, make_handler, search_catalog
 
     bad = {"entries": [
         {"identifier": "urn:x:int_name", "displayName": 123,
@@ -688,6 +690,51 @@ def check_robust_catalog() -> None:
         assert "result" in lines[1], lines[1]
     finally:
         mcp_server.handle_request = orig
+
+    # HTTP-lane sibling of the -32603 guard: a catalog that is valid JSON but
+    # not an object ([]/null/"x"/42) raises out of catalog.get("entries") on
+    # every route. ThreadingHTTPServer contains it to one thread, but the
+    # client used to see a dropped connection (RemoteDisconnected), not a
+    # status. do_GET/do_POST now wrap the body so each lane degrades to a
+    # clean 500; a regression re-raises here as a non-HTTPError and fails.
+    import threading
+    import urllib.error
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+
+    with tempfile.TemporaryDirectory() as tmp:
+        bad_cat = Path(tmp) / "ai-catalog.json"
+        bad_cat.write_text("[]", encoding="utf-8")  # valid JSON, not an object
+        httpd = ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            make_handler(bad_cat, "localhost", "http://127.0.0.1", []),
+        )
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            hbase = f"http://127.0.0.1:{httpd.server_address[1]}"
+            for method, url, body in (
+                ("GET", hbase + "/.well-known/ard.json", None),
+                ("GET", hbase + "/agents?pageSize=5", None),
+                ("POST", hbase + "/search",
+                 json.dumps({"query": {"text": "x"}, "federation": "none"})),
+                ("POST", hbase + "/explore",
+                 json.dumps({"resultType": {"facets": [{"field": "type"}]}})),
+            ):
+                req = urllib.request.Request(
+                    url, data=body.encode() if body else None, method=method,
+                    headers={"Content-Type": "application/json"} if body else {},
+                )
+                try:
+                    urllib.request.urlopen(req, timeout=5)
+                except urllib.error.HTTPError as e:
+                    assert e.code == 500, (url, e.code)
+                else:
+                    raise AssertionError(
+                        f"{url} answered 2xx on a non-object catalog"
+                    )
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
 
 
 def main() -> int:

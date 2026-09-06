@@ -679,7 +679,31 @@ def make_handler(
             self._send(401, {"error": "invalid or missing bearer token"})
             return False
 
+        def _fail_internal(self, exc: BaseException) -> None:
+            # Last-resort boundary for the HTTP lane, mirroring the MCP
+            # lane's -32603 guard (0.19.2): an unexpected error must degrade
+            # to a clean 500, not a dropped connection the client cannot tell
+            # from a network fault. A catalog that is valid JSON but not an
+            # object - a hand-written [], null, or a bare array of entries -
+            # raises AttributeError/TypeError out of catalog.get("entries")
+            # on every lane; ThreadingHTTPServer contains it to one thread
+            # but the client still sees an empty reply instead of a status.
+            # Every trigger in _route_get/_route_post raises upstream of the
+            # first _send, so no response bytes are on the wire yet and this
+            # is the only status line written. Cause to stderr, body generic.
+            print(
+                f"ard-registry: internal error on {self.path}: {exc!r}",
+                file=sys.stderr,
+            )
+            self._send(500, {"error": "internal error"})
+
         def do_GET(self) -> None:  # noqa: N802 — http.server API
+            try:
+                self._route_get()
+            except Exception as exc:
+                self._fail_internal(exc)
+
+        def _route_get(self) -> None:
             if not self._authorized():
                 return
             if self.path in (
@@ -744,6 +768,12 @@ def make_handler(
                 return None
 
         def do_POST(self) -> None:  # noqa: N802 — http.server API
+            try:
+                self._route_post()
+            except Exception as exc:
+                self._fail_internal(exc)
+
+        def _route_post(self) -> None:
             if not self._authorized():
                 return
             if self.path == "/explore":
