@@ -2,6 +2,9 @@
 
 [![pipeline](https://gitlab.com/ameobius-ai/ard-kit/badges/main/pipeline.svg)](https://gitlab.com/ameobius-ai/ard-kit/-/pipelines)
 
+An agent should hold a catalog, not the whole workshop. It looks up the one
+tool a task needs instead of hauling every manual up front.
+
 Turn what you already have into a discoverable catalog. Point it at a folder
 of scripts or at a packaged repo and it writes a valid `ai-catalog.json`:
 docstrings, argparse flags, `SKILL.md` frontmatter, `.mcp.json` servers and
