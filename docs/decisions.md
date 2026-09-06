@@ -469,7 +469,15 @@ published even if a real payload lands later.
   3.10.
 - `specVersion` is hardcoded `"1.0"` while the spec document reads v0.91.
   These are different numbers: the schema declares `specVersion` as
-  `enum: ["1.0"]`. The hardcode is correct.
+  `enum: ["1.0"]`. The hardcode is correct. Re-verified 2026-09-06 against
+  the pinned artifact `spec/schemas/ai-catalog.schema.json` @ `c21ac6a`
+  (sha256 `8fc392255c3d13a73fb57b1829cd559f635d13f32bbe809287dde3dd3cce70f2`,
+  the exact bytes `.gitlab-ci.yml` pins): top-level
+  `required: ["specVersion", "entries"]` and `specVersion.enum: ["1.0"]`. The
+  document version (v0.91, in the spec's Status line) is NOT the manifest
+  `specVersion` value. A deep-research pass that read the version prose
+  returned "emit 0.91 / specVersion optional" - a false positive that would
+  fail the schema enum. Trust the pinned schema artifact, not the prose.
 - Card prose is hand-maintained, so it drifts: a server gains a tool and the
   sidecar does not. Nothing detects that - the package will not spawn a server
   to compare. Measured on the station (1537 entries, all 19 cards declared):
