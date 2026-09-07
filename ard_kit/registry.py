@@ -430,7 +430,15 @@ def federated_search(
                 raise ValueError("answered with a non-object body")
             returned = 0
             rejected = 0
-            for result in payload.get("results") or []:
+            rows = payload.get("results")
+            # Absent results is a silent empty page; a present non-array is a
+            # malformed peer - raise into the fail-soft handler below (logged +
+            # skipped), not out of do_POST as a 500 that loses the local rows.
+            if rows is None:
+                rows = []
+            if not isinstance(rows, list):
+                raise ValueError("answered with a non-array results field")
+            for result in rows:
                 if not isinstance(result, dict):
                     continue
                 returned += 1
@@ -464,7 +472,10 @@ def federated_search(
                 # Never trust a peer's score: clamp into the documented band.
                 try:
                     s = min(100, max(0, int(float(result.get("score", 0)))))
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
+                    # OverflowError: a JSON 1e309 decodes to float('inf'), and
+                    # int(inf) overflows - a non-finite score normalizes to 0
+                    # like any other unusable one, keeping finite scores intact.
                     s = 0
                 merged.append({**result, "score": s, "source": base.rstrip("/")})
             # Never trust a peer's total either. A bool (checked first - it is

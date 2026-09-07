@@ -2124,6 +2124,153 @@ def main() -> int:
         assert fed_code({
             "query": fed_query, "pageToken": cursor, "federation": "none",
         }) == 200
+        # fail-soft, malformed bodies: the down-peer case below proves a
+        # refused connection degrades to the local answer, but a peer that is
+        # UP and answers with valid JSON of the wrong shape used to raise out
+        # of federated_search and 500 the whole query - losing the local rows
+        # the handler had already computed. Two shapes: a non-array `results`,
+        # and a row whose score is a JSON number too large to be finite
+        # (1e309 -> inf). Real HTTP peers, not a mock: the defect is the
+        # handler's 500, so the regression has to travel through the handler.
+        from http.server import BaseHTTPRequestHandler
+
+        class _RawPeer(BaseHTTPRequestHandler):
+            # Answers every POST with one fixed body. make_handler only ever
+            # serves valid pages, so the malformed shapes need a hand that
+            # writes raw bytes.
+            body = b"{}"
+
+            def do_POST(self) -> None:  # noqa: N802 — http.server API
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(self.body)))
+                self.end_headers()
+                self.wfile.write(self.body)
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        def _raw_peer(raw_body: bytes) -> tuple[ThreadingHTTPServer, str]:
+            handler = type("RawPeer", (_RawPeer,), {"body": raw_body})
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            return srv, f"http://127.0.0.1:{srv.server_address[1]}"
+
+        def _fed_over(upstreams: list[str]):
+            # A registry under test federating to `upstreams`; probe() returns
+            # (status, body) for one query so a case is a single request - the
+            # stderr diagnostic and the body then come from the same call.
+            srv = ThreadingHTTPServer(
+                ("127.0.0.1", 0),
+                make_handler(out, "localhost", "http://127.0.0.1", upstreams),
+            )
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+            def probe(payload: dict):
+                req = urllib.request.Request(
+                    base + "/search", data=json.dumps(payload).encode(),
+                    headers={"Content-Type": "application/json"},
+                )
+                try:
+                    with urllib.request.urlopen(req) as resp:
+                        return resp.status, json.loads(resp.read())
+                except urllib.error.HTTPError as e:
+                    return e.code, None
+
+            return srv, probe
+
+        # A row that clears trust screening (no manifest -> UNVERIFIED, served)
+        # so the only variable under test is the body's shape, not the gate.
+        ok_row = {
+            "identifier": "urn:air:peer.local:script:scripts:scan_ports",
+            "displayName": "scan_ports",
+            "description": "Enumerate open ports on a host.",
+            "type": "application/vnd.ard-kit.script+json",
+            "url": "http://peer.local/scripts/scan_ports.py",
+        }
+        # (a) results is a number, not an array: `for result in 1` -> TypeError.
+        bad_shape, bad_shape_base = _raw_peer(
+            json.dumps({"totalResults": 1, "results": 1}).encode()
+        )
+        # (b) score is a JSON number too large to be finite: 1e309 -> inf, and
+        # int(float(inf)) -> OverflowError. Raw bytes so the literal 1e309
+        # token survives - json.dumps(float("inf")) emits non-standard
+        # `Infinity`, which would test our writer, not a peer's.
+        bad_score, bad_score_base = _raw_peer(
+            b'{"totalResults": 1, "results": ['
+            + json.dumps(ok_row).encode()[:-1]
+            + b', "score": 1e309}]}'
+        )
+        # (c) control: the same raw lane, well-formed body - proves (a)/(b) do
+        # not pass merely by breaking federation outright.
+        healthy, healthy_base = _raw_peer(
+            json.dumps({"totalResults": 1,
+                        "results": [dict(ok_row, score=42)]}).encode()
+        )
+        extra_servers = [bad_shape, bad_score, healthy]
+        try:
+            # (a) wrong-shaped results: peer skipped, local answer survives,
+            # and the skip is logged - a silent skip is indistinguishable from
+            # a peer that simply had no hits.
+            srv, probe = _fed_over([bad_shape_base])
+            extra_servers.append(srv)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                got, body = probe({"query": fed_query})
+            assert got == 200, got
+            assert body["totalResults"] == local_total, body
+            assert all(
+                r["source"] == "http://127.0.0.1" for r in body["results"]
+            ), body
+            assert f"trust: upstream {bad_shape_base} failed" in err.getvalue(), (
+                err.getvalue()
+            )
+
+            # (b) non-finite score: the row is KEPT with the score normalized
+            # to 0 (the same fate as any other unusable score), not dropped and
+            # not a 500 - an honest peer with one bad number is not broken.
+            srv, probe = _fed_over([bad_score_base])
+            extra_servers.append(srv)
+            got, body = probe({"query": fed_query})
+            assert got == 200, got
+            score_rows = [
+                r for r in body["results"] if r["source"] == bad_score_base
+            ]
+            assert len(score_rows) == 1, body
+            assert score_rows[0]["score"] == 0, score_rows
+
+            # (c) healthy control merges at its real score.
+            srv, probe = _fed_over([healthy_base])
+            extra_servers.append(srv)
+            got, body = probe({"query": fed_query})
+            assert got == 200, got
+            ok_rows = [
+                r for r in body["results"] if r["source"] == healthy_base
+            ]
+            assert len(ok_rows) == 1 and ok_rows[0]["score"] == 42, body
+
+            # (d) healthy and broken at once: the broken peer is skipped and
+            # logged, the healthy peer's row and the local rows still arrive,
+            # and the query is still 200.
+            srv, probe = _fed_over([healthy_base, bad_shape_base])
+            extra_servers.append(srv)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                got, body = probe({"query": fed_query})
+            assert got == 200, got
+            sources = {r["source"] for r in body["results"]}
+            assert healthy_base in sources, body
+            assert bad_shape_base not in sources, body
+            assert "http://127.0.0.1" in sources, body
+            assert f"trust: upstream {bad_shape_base} failed" in err.getvalue(), (
+                err.getvalue()
+            )
+        finally:
+            for s in extra_servers:
+                s.shutdown()
+                s.server_close()
+
         # fail-soft: a peer that is down degrades to the local answer.
         # server_close too - a still-bound port makes the fan-out wait out
         # its 3s timeout instead of being refused immediately.
