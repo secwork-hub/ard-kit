@@ -2059,7 +2059,9 @@ def main() -> int:
                 fed_base + "/search", data=json.dumps(payload).encode(),
                 headers={"Content-Type": "application/json"},
             )
-            return json.loads(urllib.request.urlopen(req).read())
+            # timeout=10: a hung registry-under-test must fail the check, not
+            # wedge the whole run (the fan-out inside uses timeout=3).
+            return json.loads(urllib.request.urlopen(req, timeout=10).read())
 
         def fed_code(payload: dict) -> int:
             try:
@@ -2076,6 +2078,11 @@ def main() -> int:
         assert all(
             r["source"] == "http://127.0.0.1" for r in local_only["results"]
         ), local_only
+        # The exact local identifiers, so a fail-soft case can prove the local
+        # rows survived by equality - not by all(source==local), which is
+        # vacuously true on an empty page. The fixture fits the default
+        # pageSize (10), so this is the whole local answer, not a slice.
+        local_ids = [r["identifier"] for r in local_only["results"]]
         # auto fans out: the peer row arrives tagged with the address we
         # reached the peer at, not the public_url the peer advertises for
         # itself - a source the client cannot dial back is useless
@@ -2173,7 +2180,10 @@ def main() -> int:
                     headers={"Content-Type": "application/json"},
                 )
                 try:
-                    with urllib.request.urlopen(req) as resp:
+                    # timeout=10: finite, and above the 3s the registry's own
+                    # fan-out allows, so a slow-but-working answer is not cut
+                    # off while a hung one fails the check instead of wedging.
+                    with urllib.request.urlopen(req, timeout=10) as resp:
                         return resp.status, json.loads(resp.read())
                 except urllib.error.HTTPError as e:
                     return e.code, None
@@ -2220,9 +2230,13 @@ def main() -> int:
                 got, body = probe({"query": fed_query})
             assert got == 200, got
             assert body["totalResults"] == local_total, body
-            assert all(
-                r["source"] == "http://127.0.0.1" for r in body["results"]
-            ), body
+            # Local rows survive by exact identity, not all(source==local)
+            # which is True on an empty page: the bad peer is skipped, so the
+            # answer must be precisely the measured federation:none baseline.
+            assert sorted(
+                r["identifier"] for r in body["results"]
+                if r["source"] == "http://127.0.0.1"
+            ) == sorted(local_ids), body
             assert f"trust: upstream {bad_shape_base} failed" in err.getvalue(), (
                 err.getvalue()
             )
@@ -2250,22 +2264,36 @@ def main() -> int:
             ]
             assert len(ok_rows) == 1 and ok_rows[0]["score"] == 42, body
 
-            # (d) healthy and broken at once: the broken peer is skipped and
-            # logged, the healthy peer's row and the local rows still arrive,
-            # and the query is still 200.
-            srv, probe = _fed_over([healthy_base, bad_shape_base])
-            extra_servers.append(srv)
-            err = io.StringIO()
-            with contextlib.redirect_stderr(err):
-                got, body = probe({"query": fed_query})
-            assert got == 200, got
-            sources = {r["source"] for r in body["results"]}
-            assert healthy_base in sources, body
-            assert bad_shape_base not in sources, body
-            assert "http://127.0.0.1" in sources, body
-            assert f"trust: upstream {bad_shape_base} failed" in err.getvalue(), (
-                err.getvalue()
-            )
+            # (d) healthy and broken at once, in BOTH orders. Fail-soft must
+            # CONTINUE the fan-out after a bad peer, so the order is the point:
+            # a healthy peer listed AFTER the broken one still has to be
+            # queried. (A `continue` silently turned into `break` passes the
+            # healthy-first order and fails the broken-first one.) The broken
+            # peer is skipped and logged; the healthy row and every local row
+            # still arrive; the query is still 200.
+            for order in (
+                [healthy_base, bad_shape_base],
+                [bad_shape_base, healthy_base],
+            ):
+                srv, probe = _fed_over(order)
+                extra_servers.append(srv)
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    got, body = probe({"query": fed_query})
+                assert got == 200, (order, got)
+                sources = {r["source"] for r in body["results"]}
+                assert healthy_base in sources, (order, body)
+                assert bad_shape_base not in sources, (order, body)
+                assert "http://127.0.0.1" in sources, (order, body)
+                # every local row survives the mixed fan-out, by identity -
+                # not merely "the local source is present"
+                assert sorted(
+                    r["identifier"] for r in body["results"]
+                    if r["source"] == "http://127.0.0.1"
+                ) == sorted(local_ids), (order, body)
+                assert f"trust: upstream {bad_shape_base} failed" in err.getvalue(), (
+                    order, err.getvalue()
+                )
         finally:
             for s in extra_servers:
                 s.shutdown()
