@@ -824,12 +824,42 @@ def check_robust_catalog() -> None:
             httpd.server_close()
 
 
+def check_unicode_tokens() -> None:
+    """A non-ASCII query must tokenize, not fold to an empty set.
+
+    _TOKEN was [a-z0-9]+, so search_catalog on a Cyrillic query scored every
+    entry 0 - the A/B pilot's one measured failure ("cyrillic-blind"), root at
+    registry.py's _TOKEN. Widened to Unicode word chars; guard both halves: the
+    non-ASCII query now matches, and the ASCII ranking stays byte-unchanged.
+    """
+    sys.path.insert(0, str(HERE))
+    from ard_kit.registry import _tokens, search_catalog
+
+    # ASCII path is unchanged by the widening (regression guard).
+    assert _tokens("enumerate subdomains for a domain") == {
+        "enumerate", "subdomain", "domain",
+    }, _tokens("enumerate subdomains for a domain")
+    # The defect: a fully-Cyrillic query used to fold to set().
+    ru = _tokens("перечислить поддомены для домена")
+    assert "поддомены" in ru and "домена" in ru, ru
+    # End-to-end through the real ranking path, not just the tokenizer.
+    entry = {
+        "displayName": "scan_subdomains",
+        "description": "перечислить поддомены для домена",
+    }
+    total, hits, _ = search_catalog(
+        {"entries": [entry]}, "перечислить поддомены", None, 5
+    )
+    assert total == 1 and hits and hits[0]["displayName"] == "scan_subdomains", hits
+
+
 def main() -> int:
     check_versions()
     check_shorten()
     check_keywords()
     check_trust()
     check_robust_catalog()
+    check_unicode_tokens()
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         scripts = root / "scripts"
