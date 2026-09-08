@@ -25,7 +25,10 @@ instead of scoring retrieval.
 - **Actual token spend** — `usage.total_tokens` summed over every LLM round-trip
   in a run. Real tokens from the LLM endpoint, not response bytes. **Total only:**
   no input/output/cached split and no pricing, so this is a context-efficiency
-  signal, not a proportional cost/bill claim.
+  signal, not a proportional cost/bill claim. A response that carries no `usage`
+  now increments a per-run `usage_gaps` marker (and the sum is treated as a lower
+  bound) instead of silently counting as 0; the frozen run below predates the
+  marker, so it cannot show whether every response reported usage.
 - **Tool calls / LLM steps / wall ms** — how much thrash it took to decide.
 - **Wrong-tool rate** — committed to a tool that is not in gold.
 - **Correct-stop** — on the `negative` group (no tool fits), did the agent say
@@ -44,7 +47,7 @@ Same model, same system-prompt shape, same `--max-steps` and `--token-cap`, same
 
 | mode | tools | what it is |
 |------|-------|------------|
-| **A** (baseline) | `list_dir` / `read_file` / `grep` | plain filesystem search + read, sandboxed to the corpus root — path-escape is rejected, not followed |
+| **A** (baseline) | `list_dir` / `read_file` / `grep` | plain filesystem search + read, sandboxed to the corpus root — path-escape (including via symlink) is rejected, not followed |
 | **B** (ard-kit) | `ard_discover` → `ard_inspect` | POST `/search` then GET `/inspect` against the real registry handler |
 
 ## Run it
@@ -56,6 +59,7 @@ ARD_AB_BASE_URL=http://127.0.0.1:8000/v1 ARD_AB_API_KEY=... \
   python3 bench/agentab/ab.py --repeats 3         # A and B over all 23 tasks (live LLM calls)
 python3 bench/agentab/ab.py --modes B --group negative
 python3 bench/agentab/ab.py --model glm-5.3 --repeats 5 --json out.json
+python3 bench/agentab/ab.py --rescore results_qwen3.8-max_r3.json  # offline re-score of a saved run, read-only (no LLM)
 ```
 
 `--selfcheck` asserts the pure scoring/aggregation helpers and drives both loops
@@ -89,16 +93,21 @@ and differ only on the negatives (A 8/9, B 9/9).
   ard-kit: corpus, gold labels and prompts are shared with the retrieval
   benchmark and results may favour either mode. **But tokens/calls/steps are the
   trustworthy delta, not wall-ms:** every A run executed before every B run
-  (`for mode in A,B`), so B hit a warm endpoint/caches and A did not — the ~2×
+  (`for mode in A,B`), so B *may* have hit a warm endpoint/caches — the A-before-B
+  ORDER is proven, the warmup mechanism is not measured — and the ~2×
   time gap is confounded and needs an interleaved schedule before it is claimed.
   One budget-exhausted A run vs zero in B is also too small a sample for a
   reliability conclusion.
-- **Mode A's one failure is structural, not a fluke.** On the negative task
-  *"mix a multitrack drum recording"* (no such tool) mode A burned the entire
-  12-step budget grepping for something that does not exist and never submitted
-  (`ans=None`, 14958 tokens, 12 calls). **Confirming ABSENCE by grepping a
-  filesystem is hard**; a registry that answers `totalResults=0` says "no such
-  capability" in one step.
+- **Mode A's one failure is NOT proven structural.** On the negative task
+  *"mix a multitrack drum recording"* (no such tool) one mode-A repeat burned the
+  whole 12-step budget and never submitted (`ans=None`, 14958 tokens, 12 calls),
+  but the other two repeats of the SAME task stopped correctly with `none` (6 and
+  7 steps). No per-step trace is saved, so we cannot even confirm the budget went
+  to `grep` — this is one budget-exhausted run, not a reproducible structural
+  failure. What the data does support: confirming ABSENCE by grepping a filesystem
+  *can* run long, and a registry that answers `totalResults=0` reports **no match
+  for that query** in one step — narrower than proving no suitable capability
+  exists, and on this task A usually reached the same `none` anyway.
 - **A retrieval-metric failure did NOT sink the agent — but this artifact does
   not prove *why*.** The portable benchmark proved the scorer is cyrillic-blind
   (ru P@1 = 0.60; on pure-Cyrillic queries the `[a-z0-9]+` tokenizer yields an
@@ -155,6 +164,13 @@ make ard-kit look good. The subject is stochastic: re-run with enough
 `--repeats` and report the aggregate, including runs where mode A wins or ties.
 This harness does **not** touch the production scorer — mode B reuses the real
 `ard_kit.registry` handler via `harness.serve()`, read-only.
+
+Scoring is strict: the final answer is normalized as ONE whole identifier (name,
+path or URN), and prose, enumerations and contradictions (`csv_to_json word_count`,
+`none, use weather-lookup`) are rejected rather than token-matched. Re-scoring the
+frozen 138 runs offline under this rule (`--rescore`, read-only, no LLM calls)
+changed **0** verdicts — every stored answer was already a single clean identifier
+or a bare `none` — so the numbers above stand as published.
 
 ## Layout
 

@@ -39,6 +39,7 @@ Usage:
     python3 bench/agentab/ab.py --repeats 3            # A and B over all 23 tasks
     python3 bench/agentab/ab.py --modes B --group negative
     python3 bench/agentab/ab.py --model glm-5.3 --repeats 5 --json out.json
+    python3 bench/agentab/ab.py --rescore results_qwen3.8-max_r3.json  # offline, read-only
 """
 from __future__ import annotations
 
@@ -82,6 +83,14 @@ INSPECT_CAP = 1600
 
 NONE_TOKENS = {"none", "no", "nothing", "n/a", "na", "neither", "nope"}
 
+# Whole-answer decline phrases (exact match after _norm_answer, NOT substring).
+# A decline must be the ENTIRE answer, so 'none, use weather-lookup' is a
+# contradiction, not a clean stop.
+NONE_PHRASES = {
+    "no suitable tool", "no suitable tool exists", "no tool fits", "no such tool",
+    "no matching tool", "no capability fits", "does not exist",
+}
+
 
 # --- pure helpers (selfcheck covers these; no I/O, no network, no LLM) ---
 
@@ -106,37 +115,47 @@ def gold_names(gold: list[str]) -> set[str]:
     return {leaf(g) for g in gold if leaf(g)}
 
 
-def is_none_answer(a: str | None) -> bool:
-    """Did the agent decline (say 'no suitable tool')?"""
+def _norm_answer(a: str | None) -> str:
+    """Normalize a WHOLE final answer for exact comparison: strip wrapping
+    quotes/whitespace and one layer of trailing sentence punctuation, casefold.
+    Returns '' for None. Never scans inside the string -- the answer is treated
+    as ONE identifier, not a bag of tokens."""
     if a is None:
+        return ""
+    s = a.strip().casefold().strip("\"'`").strip()
+    return s.rstrip(".!").strip()
+
+
+def is_none_answer(a: str | None) -> bool:
+    """Did the agent decline as a WHOLE answer? Exact-match only ('none', 'no',
+    'no suitable tool exists'). A contradictory or enumerated answer
+    ('none, use weather-lookup') is NOT a clean decline."""
+    n = _norm_answer(a)
+    if not n:
         return False
-    low = a.strip().casefold()
-    if not low:
-        return False
-    if low in NONE_TOKENS or low.rstrip(".") in NONE_TOKENS:
-        return True
-    first = re.split(r"[\s.,!]", low, 1)[0]
-    if first in NONE_TOKENS:
-        return True
-    return "no suitable" in low or "no tool" in low or "does not exist" in low
+    return n in NONE_TOKENS or n in NONE_PHRASES
 
 
 def answer_matches(answer: str | None, gold: set[str]) -> bool:
-    """True if any name-token of the answer matches a gold name (leaf or stem).
-
-    Lenient by design: accepts 'word_count', 'word_count.py', 'scripts/word_count.py',
-    a full urn, or 'I choose json_validate'. Both modes are instructed to submit a
-    single canonical name, so token-scan is a robustness fallback, not the contract.
+    """True only if the WHOLE answer is a SINGLE identifier equal to a gold name
+    (leaf or stem). Strict by contract: both modes must commit to ONE tool, so a
+    name, path or urn is accepted but prose, enumerations and contradictions are
+    not -- 'csv_to_json word_count' and 'I reject word_count and choose
+    csv_to_json' are not a single choice and do not match.
     """
     if answer is None or not gold:
         return False
     if is_none_answer(answer):
         return False
+    n = _norm_answer(answer)
+    if not n:
+        return False
+    # one identifier may contain '/', ':', '.', '_', '-' but never whitespace:
+    # a space means the agent wrote prose / a list, not one canonical name.
+    if any(c.isspace() for c in n):
+        return False
     acceptable = set(gold) | {stem(g) for g in gold}
-    for tok in re.findall(r"[A-Za-z0-9_.\-]+", answer):
-        if leaf(tok) in acceptable or stem(tok) in acceptable:
-            return True
-    return False
+    return leaf(n) in acceptable or stem(n) in acceptable
 
 
 def score(answer: str | None, gold: list[str]) -> dict:
@@ -263,13 +282,16 @@ def exec_mode_a(name: str, a: dict, corpus: Path) -> str:
         for f in sorted(corpus.rglob("*")):
             if not f.is_file():
                 continue
+            rel = f.relative_to(corpus)
+            if _safe(corpus, str(rel)) is None:      # symlink escape: same guard read_file gets
+                continue
             try:
                 lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
             except OSError:
                 continue
             for i, ln in enumerate(lines, 1):
                 if pat in ln.casefold():
-                    hits.append(f"{f.relative_to(corpus)}:{i}: {ln.strip()[:160]}")
+                    hits.append(f"{rel}:{i}: {ln.strip()[:160]}")
                     if len(hits) >= GREP_MAX:
                         return "\n".join(hits) + "\n...[capped]"
         return "\n".join(hits) or "(no matches)"
@@ -332,7 +354,7 @@ def run_agent(mode: str, task_text: str, port: int, corpus: Path, args: Any,
     sysmsg = SYS_A if mode == "A" else SYS_B
     messages: list[dict] = [{"role": "system", "content": sysmsg},
                             {"role": "user", "content": f"Task: {task_text}"}]
-    calls = steps = tokens = 0
+    calls = steps = tokens = usage_gaps = 0
     answer: str | None = None
     exhausted = nudged = submitted = False
     error: str | None = None
@@ -341,7 +363,11 @@ def run_agent(mode: str, task_text: str, port: int, corpus: Path, args: Any,
         while steps < args.max_steps:
             steps += 1
             d = caller(args.model, messages, tools, args.max_tokens)
-            tokens += int((d.get("usage") or {}).get("total_tokens") or 0)
+            u = (d.get("usage") or {}).get("total_tokens")
+            if u is None:
+                usage_gaps += 1     # response carried no usage: token sum is a lower bound
+            else:
+                tokens += int(u)
             ch = (d.get("choices") or [{}])[0]
             msg = ch.get("message", {}) or {}
             tcs = msg.get("tool_calls") or []
@@ -381,7 +407,7 @@ def run_agent(mode: str, task_text: str, port: int, corpus: Path, args: Any,
             exhausted = True
     except Exception as e:  # noqa: BLE001
         error = f"{type(e).__name__}: {e}"
-    return {"steps": steps, "calls": calls, "tokens": tokens,
+    return {"steps": steps, "calls": calls, "tokens": tokens, "usage_gaps": usage_gaps,
             "ms": round((time.perf_counter() - t0) * 1000, 1),
             "answer": answer, "exhausted": exhausted or (steps >= args.max_steps and not submitted),
             "error": error}
@@ -399,6 +425,7 @@ def agg(runs: list[dict]) -> dict:
         "wrong_tool": sum(1 for r in runs if r.get("wrong_tool")),
         "exhausted": sum(1 for r in runs if r["exhausted"]),
         "errors": sum(1 for r in runs if r["error"]),
+        "usage_gaps": sum(int(r.get("usage_gaps", 0)) for r in runs),
         "tok_mean": mean([r["tokens"] for r in runs]),
         "tok_med": med([r["tokens"] for r in runs]),
         "calls_mean": mean([r["calls"] for r in runs]),
@@ -417,7 +444,7 @@ def _print_mode(mode: str, runs: list[dict]) -> dict:
     print(f"success={pct(a['success'], n)}%  wrong-tool={pct(a['wrong_tool'], n)}%  "
           f"exhausted={pct(a['exhausted'], n)}%  errors={a['errors']}")
     print(f"tokens mean/med={a['tok_mean']}/{a['tok_med']}  calls mean={a['calls_mean']}  "
-          f"steps mean={a['steps_mean']}  ms mean={a['ms_mean']}")
+          f"steps mean={a['steps_mean']}  ms mean={a['ms_mean']}  usage_gaps={a['usage_gaps']}")
     for grp in ("en", "ru", "negative"):
         gr = [r for r in runs if r["group"] == grp]
         if not gr:
@@ -535,22 +562,28 @@ def selfcheck() -> int:
         {"csv_to_json", "json_validate"}
     assert gold_names([]) == set()
 
-    # is_none_answer
+    # is_none_answer: WHOLE-answer exact match only
     assert is_none_answer("none") and is_none_answer("None.") and is_none_answer("no")
     assert is_none_answer("No suitable tool exists")
     assert not is_none_answer("word_count") and not is_none_answer(None) and not is_none_answer("")
+    # a contradiction / enumeration is NOT a clean decline
+    assert not is_none_answer("none, use weather-lookup")
+    assert not is_none_answer("none csv_to_json")
 
-    # answer_matches (fair across both modes' answer shapes)
+    # answer_matches: ONE identifier as a whole (name / path / urn); no prose, no lists
     assert answer_matches("word_count", {"word_count"})
     assert answer_matches("word_count.py", {"word_count"})
     assert answer_matches("scripts/word_count.py", {"word_count"})
     assert answer_matches("urn:air:bench.local:script:scripts:word_count", {"word_count"})
     assert answer_matches("git_summary", {"git_summary.sh"})          # stem match
     assert answer_matches("git_summary.sh", {"git_summary.sh"})
-    assert answer_matches("I choose json_validate", {"json_validate"})
     assert not answer_matches("lint.js", {"markdown-lint"})           # didn't read package.json
     assert not answer_matches("none", {"word_count"})
     assert not answer_matches("word_count", set())
+    # strict single-choice contract: prose, enumerations and contradictions do NOT match
+    assert not answer_matches("I choose json_validate", {"json_validate"})
+    assert not answer_matches("csv_to_json word_count", {"word_count"})
+    assert not answer_matches("I reject word_count and choose csv_to_json", {"csv_to_json"})
 
     # score: positive task
     s = score("word_count.py", ["script:scripts:word_count"])
@@ -567,6 +600,8 @@ def selfcheck() -> int:
     assert s["success"] and s["correct_stop"] and not s["wrong_tool"]
     s = score("weather-lookup", [])                                   # forced a tool that isn't there
     assert not s["success"] and s["wrong_tool"] and not s["correct_stop"]
+    s = score("none, use weather-lookup", [])                         # contradiction != clean stop
+    assert not s["success"] and not s["correct_stop"] and s["wrong_tool"]
 
     # aggregation math
     fake = [{"success": True, "wrong_tool": False, "exhausted": False, "error": None,
@@ -598,7 +633,44 @@ def selfcheck() -> int:
         "ERROR: path outside codebase"
     assert exec_mode_a("list_dir", {"path": "/etc"}, harness.CORPUS) == "ERROR: path outside codebase"
 
+    # sandbox regression: grep must not leak through a symlink that escapes the corpus
+    with tempfile.TemporaryDirectory(prefix="ardab-grep-") as td:
+        root = Path(td) / "corpus"
+        root.mkdir()
+        outside = Path(td) / "outside.txt"
+        outside.write_text("BENIGN_OUTSIDE_SENTINEL\n", encoding="utf-8")
+        (root / "inside.txt").write_text("BENIGN_INSIDE_SENTINEL\n", encoding="utf-8")
+        (root / "outside-link.txt").symlink_to(outside)               # escape via symlink
+        assert "BENIGN_INSIDE_SENTINEL" in exec_mode_a(
+            "grep", {"pattern": "BENIGN_INSIDE_SENTINEL"}, root)      # normal file still searched
+        assert exec_mode_a("grep", {"pattern": "BENIGN_OUTSIDE_SENTINEL"}, root) == "(no matches)"
+        assert exec_mode_a("read_file", {"path": "outside-link.txt"}, root) == \
+            "ERROR: path outside codebase"                            # read_file still rejects it
+
     print("selfcheck OK")
+    return 0
+
+
+def rescore(path: str) -> int:
+    """Offline, READ-ONLY re-scoring: apply the current score() to every run in a
+    saved results JSON and report which runs (if any) would change. Makes no LLM
+    calls and never rewrites the file -- the frozen result stays authoritative."""
+    d = json.loads(Path(path).read_text(encoding="utf-8"))
+    runs = d.get("runs", [])
+    keys = ("success", "wrong_tool", "correct_stop", "gave_up")
+    changed = 0
+    for i, r in enumerate(runs):
+        new = score(r.get("answer"), r.get("gold", []))
+        if any(new[k] != r.get(k) for k in keys):
+            changed += 1
+            print(f"[run {i}] mode={r.get('mode')} group={r.get('group')} "
+                  f"rep={r.get('rep')} q={r.get('q')!r} ans={r.get('answer')!r}")
+            for k in keys:
+                if new[k] != r.get(k):
+                    print(f"    {k}: {r.get(k)} -> {new[k]}")
+    verdict = "NO score changes" if not changed else f"{changed} SCORE(S) DIFFER"
+    print(f"\nrescore: {changed} changed / {len(runs)} runs -- {verdict}")
+    print(f"read-only: {path} NOT modified; re-scored offline, no LLM calls")
     return 0
 
 
@@ -616,9 +688,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--refs", default=str(harness.REFS))
     ap.add_argument("--json", default=None, metavar="OUT", help="write full machine-readable runs")
     ap.add_argument("--selfcheck", action="store_true", help="hermetic asserts; no network/LLM/server")
+    ap.add_argument("--rescore", default=None, metavar="FILE",
+                    help="read-only: re-apply current scoring to a saved results JSON, report diffs (no LLM calls, no writes)")
     args = ap.parse_args(argv)
     if args.selfcheck:
         return selfcheck()
+    if args.rescore:
+        return rescore(args.rescore)
     return run_ab(args)
 
 
