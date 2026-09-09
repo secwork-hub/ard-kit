@@ -1,7 +1,5 @@
 # ard-kit
 
-[![pipeline](https://gitlab.com/ameobius-ai/ard-kit/badges/main/pipeline.svg)](https://gitlab.com/ameobius-ai/ard-kit/-/pipelines)
-
 An agent should hold a catalog, not the whole workshop. It looks up the one
 tool a task needs instead of hauling every manual up front.
 
@@ -15,9 +13,9 @@ entries. Nothing to annotate, no account to create, no dependencies to add.
 Serving is included, but it is not the point: the same catalog goes out as a
 static manifest at `/.well-known/ard.json`, a dynamic `POST /search`,
 `GET /agents` and `POST /explore` facet aggregation, or over stdio as an MCP
-front. `python3 selfcheck.py` asserts the pipeline end-to-end, and
-`.gitlab-ci.yml` runs it plus the official conformance CLI
-(`ards-project/ard-spec`) on every push.
+front. `python3 selfcheck.py` asserts the pipeline end-to-end and is the
+gate to run locally; `.gitlab-ci.yml` defines that plus the official
+conformance CLI (`ards-project/ard-spec`) as CI jobs.
 
 ARD is the discovery layer that sits in front of MCP (tools), Skills
 (instructions), and A2A (agents). It answers one question: *"what capability
