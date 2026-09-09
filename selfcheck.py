@@ -831,6 +831,12 @@ def check_unicode_tokens() -> None:
     entry 0 - the A/B pilot's one measured failure ("cyrillic-blind"), root at
     registry.py's _TOKEN. Widened to Unicode word chars; guard both halves: the
     non-ASCII query now matches, and the ASCII ranking stays byte-unchanged.
+
+    Ceiling (locked by the asserts below): this widens tokenization, it is NOT
+    cross-lingual search. Matching stays a literal token intersection and
+    _fold/_STOPWORDS remain English-only, so a Cyrillic query never matches an
+    English card, a mixed query matches only on its shared ASCII token, and
+    RU->RU needs the exact inflected form (no per-script stemming).
     """
     sys.path.insert(0, str(HERE))
     from ard_kit.registry import _tokens, search_catalog
@@ -851,6 +857,36 @@ def check_unicode_tokens() -> None:
         {"entries": [entry]}, "перечислить поддомены", None, 5
     )
     assert total == 1 and hits and hits[0]["displayName"] == "scan_subdomains", hits
+
+    # Boundary lock: the ceiling the `# ponytail:` note in registry.py declares,
+    # made runnable so nobody later reads !36 as "cross-lingual search fixed".
+    en = {
+        "identifier": "urn:x:weather",
+        "displayName": "weather",
+        "description": "weather forecast for a city",
+    }
+    # (a) A fully-Cyrillic query does not match an English card -> empty, NOT the
+    #     whole catalog at score 0 (the pre-!36 behavior on main).
+    total, hits, _ = search_catalog({"entries": [en]}, "погода", None, 5)
+    assert total == 0 and hits == [], (total, hits)
+    # (b) A mixed query matches only on its shared ASCII token; the Cyrillic half
+    #     contributes nothing, so it ranks below the pure-English match.
+    total, hits, _ = search_catalog({"entries": [en]}, "погода forecast", None, 5)
+    assert total == 1 and hits and hits[0]["displayName"] == "weather", (total, hits)
+    mixed_score = hits[0]["score"]
+    _, en_hits, _ = search_catalog({"entries": [en]}, "weather forecast", None, 5)
+    assert mixed_score < en_hits[0]["score"], (mixed_score, en_hits[0]["score"])
+    # (c) No per-script folding/stemming: RU->RU needs the exact inflected token,
+    #     so nominative 'погода' misses a card carrying genitive 'погоды'.
+    ru_card = {
+        "identifier": "urn:x:pogoda",
+        "displayName": "pogoda_ru",
+        "description": "прогноз погоды для города",
+    }
+    total, hits, _ = search_catalog({"entries": [ru_card]}, "прогноз погоды", None, 5)
+    assert total == 1 and hits and hits[0]["displayName"] == "pogoda_ru", (total, hits)
+    total, hits, _ = search_catalog({"entries": [ru_card]}, "погода", None, 5)
+    assert total == 0 and hits == [], (total, hits)
 
 
 def main() -> int:
