@@ -78,7 +78,12 @@ from typing import Any
 
 from ard_kit import trust
 
-_TOKEN = re.compile(r"[a-z0-9]+")
+# ponytail: Unicode word chars minus '_'. Byte-identical to the old [a-z0-9]+ on
+# pre-lowered ASCII, but a Cyrillic/Greek/CJK query or description now tokenizes
+# instead of folding to set(). Ceiling: _STOPWORDS/_fold stay English-only, so
+# non-ASCII function words pass through unfolded; upgrade path is a per-script
+# stopword set, not embeddings (ULTRA_PLAN_V9 "Отложено").
+_TOKEN = re.compile(r"[^\W_]+")
 _STOPWORDS = frozenset("a an and for of on the to with".split())
 
 
