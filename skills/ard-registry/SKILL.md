@@ -1,6 +1,6 @@
 ---
 name: ard-registry
-description: Find existing tools/scripts by intent via the local ARD registry (discover, inspect, run, discard) before writing new tooling. Use when the task likely has an existing script, when asked about ARD catalogs or agentic resource discovery, or when catalogizing a new directory into ai-catalog.json.
+description: Find existing tools/scripts by intent via the local ARD registry (discover, inspect, run, discard). Query it FIRST for any task that needs a capability — not only before writing a new script. Also use when asked about ARD catalogs or agentic resource discovery, or when catalogizing a new directory into ai-catalog.json.
 ---
 
 # ARD registry (discover → inspect → run → discard)
@@ -8,8 +8,9 @@ description: Find existing tools/scripts by intent via the local ARD registry (d
 ard-kit ships a stdlib-only ARD v0.91 registry (`ard_kit/registry.py`), a
 catalogizer (`ard_kit/catalogize.py`) and a trust verdict engine
 (`ard_kit/trust.py`) — on PATH as `ard-registry` / `ard-catalogize` /
-`ard-verify` via the plugin `bin/`. Serve a catalog, query it before writing
-new tooling, and verdict it before running anything it returned.
+`ard-verify` via the plugin `bin/`. Serve a catalog, query it FIRST for any
+capability need (not only before writing new tooling), and verdict it before
+running anything it returned.
 
 ## Connection
 
