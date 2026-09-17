@@ -21,9 +21,9 @@ selfcheck:
       check_trust()
       PY
     - curl -fsSL -o /tmp/conformance-test
-      https://raw.githubusercontent.com/ards-project/ard-spec/c21ac6a70c5ee0c857a84db875a81e44a028919d/conformance/bin/conformance-test
+      https://raw.githubusercontent.com/ards-project/ard-spec/56e1325e0cb28433694555317d6920609c0fcb33/conformance/bin/conformance-test
     # supply-chain pin: immutable ref + hash, bumped together
-    - echo "8fc392255c3d13a73fb57b1829cd559f635d13f32bbe809287dde3dd3cce70f2  /tmp/conformance-test" | sha256sum -c -
+    - echo "ac2f3cae1c4ac75261fe45786a117aaad275322c92b74110529ad03a794275b4  /tmp/conformance-test" | sha256sum -c -
     - |
       python3 - <<'PY'
       import os, subprocess, sys, tempfile, time, urllib.request

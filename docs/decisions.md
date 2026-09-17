@@ -469,10 +469,12 @@ published even if a real payload lands later.
   3.10.
 - `specVersion` is hardcoded `"1.0"` while the spec document reads v0.91.
   These are different numbers: the schema declares `specVersion` as
-  `enum: ["1.0"]`. The hardcode is correct. Re-verified 2026-09-06 against
-  the pinned artifact `spec/schemas/ai-catalog.schema.json` @ `c21ac6a`
-  (sha256 `8fc392255c3d13a73fb57b1829cd559f635d13f32bbe809287dde3dd3cce70f2`,
-  the exact bytes `.gitlab-ci.yml` pins): top-level
+  `enum: ["1.0"]`. The hardcode is correct. Re-verified 2026-09-17 against
+  `spec/schemas/ai-catalog.schema.json`, byte-identical at `c21ac6a`, at the
+  current pin and at main (sha256
+  `c55238483a4738e08b250bdd6af1f4dc05a91afe882c649d224d09c19cd8fe09`; the
+  digest `.gitlab-ci.yml` pins is the conformance-test binary's, not this
+  schema's - the earlier text conflated the two): top-level
   `required: ["specVersion", "entries"]` and `specVersion.enum: ["1.0"]`. The
   document version (v0.91, in the spec's Status line) is NOT the manifest
   `specVersion` value. A deep-research pass that read the version prose
