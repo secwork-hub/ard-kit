@@ -111,6 +111,7 @@ spec. The original registry server code was lost in a workspace cleanup;
 | `ard_kit/registry.py` | Minimal HTTP registry: serves the manifest and `POST /search` (token-overlap ranking, `pageToken` paging), `GET /agents` (deterministic listing), `POST /explore` (facet counts over the matched set), optional `--upstreams` federation fan-out — every peer row screened, a SUSPECT one dropped and named on stderr — `GET /inspect` over the sidecar, optional `--token` bearer auth. Stdlib only. |
 | `ard_kit/mcp_server.py` | MCP stdio front over the same catalog: `ard_search` (ranked summaries), `ard_inspect` (invoke command + CLI arguments) and `ard_verify` (trust verdict) as MCP tools, so an editor mounts a command instead of being handed a URL. Stdlib only. |
 | `ard_kit/trust.py` | The verdict engine and the `ard-verify` CLI: screens an entry for injection markers, invisible characters and padded fields, checks a `trustManifest.identity` against the domain its URN claims, verifies a detached Ed25519 JWS attestation against a JWKS, and reports VERIFIED / UNVERIFIED / SUSPECT / UNSUPPORTED. Stdlib only — JWS verification uses `cryptography` when it is importable and degrades to UNSUPPORTED when it is not. |
+| `ard_kit/doctor.py` | The install preflight and the `ard-doctor` CLI: seven checks in chain order — interpreter, wrappers on PATH, one wrapper actually runnable, catalog readable, registry `/health`, an authenticated search probe using a term taken from the catalog itself, the harness — each failure with a `hint` and a pasteable `next` command. Warnings pass, failures exit 1. Stdlib only. |
 | `selfcheck.py` | End-to-end pipeline check over a temp workspace: catalogize, ranking, schema conformance, the invoke sidecar, bearer auth, the MCP front, two-registry federation, trust verdicts and the federation screen, and declared entry points. New extraction contracts are pre-registered here as expected failures before the code that satisfies them exists. |
 | `systemd/ard-registry.service` | Unit template for running the registry as a user service. |
 
@@ -119,15 +120,22 @@ No dependencies beyond Python 3.10+ stdlib.
 ## Install
 
 ```bash
-pipx install agentic-ard-kit  # isolated venv, four commands on PATH
+pipx install agentic-ard-kit  # isolated venv, five commands on PATH
 pipx install .         # same, from a checkout
 ```
 
-This installs `ard-catalogize`, `ard-registry`, `ard-mcp` and `ard-verify` —
-the same entry points as `python3 -m ard_kit.catalogize`,
-`python3 -m ard_kit.registry`, `python3 -m ard_kit.mcp_server` and
-`python3 -m ard_kit.trust`. Running straight from a clone stays supported and
-needs no install at all.
+This installs `ard-catalogize`, `ard-registry`, `ard-mcp`, `ard-verify` and
+`ard-doctor` — the same entry points as `python3 -m ard_kit.catalogize`,
+`python3 -m ard_kit.registry`, `python3 -m ard_kit.mcp_server`,
+`python3 -m ard_kit.trust` and `python3 -m ard_kit.doctor`. Running straight
+from a clone stays supported and needs no install at all.
+
+Preflight the result rather than guessing at it: `ard-doctor` (from a clone,
+`python3 -m ard_kit.doctor`) walks interpreter → wrappers → catalog →
+registry `/health` → a live search probe → the harness, and every failure
+prints the command that fixes it. The exit status is the verdict — 0 means
+the install works, 1 means a row above says why. On Windows read
+[Windows](#windows) first: the interpreter there is not called `python3`.
 
 ## Qoder plugin
 
@@ -139,7 +147,8 @@ the same code plus an agent-facing wrapper:
 | `skills/ard-registry` | The discover → inspect → run → discard contract (env-driven endpoint: `ARD_REGISTRY_URL`, optional `ARD_REGISTRY_TOKEN`). |
 | `/ard-catalogize` | Slash command: index a script directory into `ai-catalog.json` and re-verify live. |
 | `/ard-serve` | Slash command: serve a catalog, confirm via `/health`. |
-| `bin/ard-registry`, `bin/ard-catalogize`, `bin/ard-mcp`, `bin/ard-verify` | Entry points added to PATH (stdlib-only, no install step). |
+| `/ard-doctor` | Slash command: preflight the install, report the first failure with its fix. |
+| `bin/ard-registry`, `bin/ard-catalogize`, `bin/ard-mcp`, `bin/ard-verify`, `bin/ard-doctor` | Entry points added to PATH (stdlib-only, no install step). Each has a `.cmd` twin of the same name, because Windows cannot exec a `#!/bin/sh` script. |
 
 ```bash
 qoder plugins install ./ard-kit   # then /plugins reload
@@ -181,7 +190,16 @@ monid.ai, minus the marketplace: `POST /search` finds the capability,
 argparse flags (404 for unknown identifiers, 501 when the sidecar is
 absent), and the run itself stays with your shell.
 
-`POST /search` returns one page: `pageSize` is 1–100 (default 10) and the
+`ai-catalog.json` is the `./`-relative default of both `--output` and
+`--catalog`, not a protocol constant: a deployment names its catalog after
+itself and hands every reader (`ard-registry`, `ard-verify`, the MCP front)
+that same path. Keep the pair together — catalogize also writes
+`<name>.inspect.json` beside it, and `/inspect` answers 501 without the
+sidecar.
+
+`POST /search` returns one page: the rows are under `results` and their count
+under `totalResults` (not `entries` — that is the catalog file's key),
+`pageSize` is 1–100 (default 10) and the
 response carries a `pageToken` cursor while more local rows remain — pass it
 back unchanged for the next page. Rows are ranked by `(score, identifier)`, so
 a score tie cannot fall back to catalog order and move a page boundary the
@@ -198,7 +216,8 @@ is not stable between requests. A `pageSize` outside 1–100 and an unknown
 `federation` mode are 400s as well, not silent clamps.
 
 `GET /agents` is the deterministic half of the same catalog (spec 5.3.4):
-no relevance, no federation, stable order. Rows are ordered by the `orderBy`
+no relevance, no federation, stable order, and a different envelope —
+`items` + `total`, per the spec's `ListResponse`. Rows are ordered by the `orderBy`
 field with `identifier` as the tiebreak: a `displayName` shared by several
 scripts would otherwise fall back to catalog order and move a page boundary
 the next time the catalog is regenerated. It takes `filter`, `orderBy`,
@@ -269,6 +288,41 @@ Self-check the whole pipeline:
 python3 selfcheck.py
 ```
 
+## Windows
+
+The Python is stdlib-only and behaves identically; what differs is how it is
+launched and how paths are read. Everything below is what the 2026-09-19
+onboarding report reproduced on a clean Windows install.
+
+- **The interpreter is `python` or `py`, never `python3`.** A `python.exe`
+  that resolves but opens the Microsoft Store is a stub, not an interpreter:
+  `python -c "import sys"` tells them apart. `python -m ard_kit.<module>` is
+  the form that always works, with `PYTHONPATH` at the plugin or checkout
+  root when the package is not installed.
+- **Every `bin/ard-*` wrapper has a `.cmd` twin** of the same name. Git Bash
+  runs the POSIX one (`bin/ard-registry`); cmd and PowerShell need
+  `bin\ard-registry.cmd`. A pip/pipx install sidesteps both: it puts a real
+  `ard-registry.exe` on PATH.
+- **A POSIX path does not fail loudly.** `/home/me/catalog.json` handed to a
+  Windows process resolves against the current drive
+  (`C:\Program Files\Git\home\me\catalog.json`) and reads as "file not
+  found", or — for a writer like `--output` — silently creates the tree.
+  `catalogize` refuses a POSIX `--output` on Windows and says what to pass
+  instead; readers cannot refuse, so pass a Windows path
+  (`D:/work/catalog.json`) or, for a catalog that lives in WSL, a UNC path in
+  slash notation (`//wsl.localhost/<distro>/home/...`; `wsl -l -q` lists
+  distros). Every ard-kit error names the resolved path it actually looked at.
+- **In Git Bash a backslash is an escape**, so invoke lines in a catalog are
+  written with forward slashes; a `\\` there arrives at the shell as `\`.
+- **PowerShell aliases `curl`** to `Invoke-WebRequest` and has no `${VAR:+…}`.
+  `skills/ard-registry/SKILL.md` carries the `Invoke-RestMethod` form of every
+  request; the bash snippets here do not paste as-is.
+- **Persistent service:** `systemd/ard-registry.service` is Linux-only. The
+  Windows equivalents — Task Scheduler XML, NSSM, and the plain foreground
+  console — are in [`docs/windows-service.md`](docs/windows-service.md).
+
+Then preflight it: `python -m ard_kit.doctor --catalog <windows-visible path>`.
+
 ## MCP front
 
 The registry is HTTP, which means something has to hand the agent a URL
@@ -300,13 +354,14 @@ root is `./bin/ard-mcp`.
 Windows unchanged — only the launch form is platform-flavoured. `python3` is
 the interpreter name on Linux/macOS; on Windows it is `python` (or `py`), and
 the `-m ard_kit.mcp_server` module form is identical. The `bin/ard-*` wrappers
-are `#!/bin/sh` scripts, so they run on Linux and macOS but Windows cannot exec
-them: on Windows mount either the pipx console script (`"command": "ard-mcp"` —
-pip installs a real `ard-mcp.exe`) or the interpreter form (`"command":
-"python"`, `"args": ["-m", "ard_kit.mcp_server", ...]`, `"cwd"` at the
-checkout). macOS is POSIX and needs none of this; its one caveat is that a
-source ZIP (unlike `git clone`) drops the executable bit, so `./bin/ard-mcp`
-may want a `chmod +x bin/*` first — or run it as `sh bin/ard-mcp`.
+are `#!/bin/sh` scripts, so Windows cannot exec them by those names: there
+mount either the pipx console script (`"command": "ard-mcp"` — pip installs a
+real `ard-mcp.exe`), the interpreter form (`"command": "python"`,
+`"args": ["-m", "ard_kit.mcp_server", ...]`, `"cwd"` at the checkout), or the
+`.cmd` twin (`"command": "./bin/ard-mcp.cmd"`). macOS is POSIX and needs none
+of this; its one caveat is that a source ZIP (unlike `git clone`) drops the
+executable bit, so `./bin/ard-mcp` may want a `chmod +x bin/*` first — or run
+it as `sh bin/ard-mcp`.
 
 Three tools, the same discover → inspect → run contract:
 

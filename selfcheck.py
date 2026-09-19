@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """End-to-end self-check: catalogize a temp script set, then search it.
 
-Run: python3 selfcheck.py  (exits non-zero on any failure)
+Run: python3 selfcheck.py          (per-stage lines; non-zero exit on failure)
+     python3 selfcheck.py --quiet  (verdict only: PASS/FAIL: N/M)
 """
 
 from __future__ import annotations
@@ -13,9 +14,36 @@ import re
 import subprocess
 import sys
 import tempfile
+import traceback
 from pathlib import Path
 
 HERE = Path(__file__).parent
+
+# Set by main() on --quiet; read by expected_negative() below.
+QUIET = False
+
+
+@contextlib.contextmanager
+def expected_negative(why: str):
+    """Tag the stderr a block provokes on purpose.
+
+    Two blocks feed the server a broken input and assert on the error path,
+    so a healthy run used to print a bare traceback and a pile of 500s. A
+    newcomer running "the gate" reads that as failure, so the noise is
+    captured and replayed with a prefix naming the intent; --quiet drops it.
+    sys.stderr is swapped rather than redirected at the call site because the
+    HTTP server logs from another thread and resolves the attribute per call.
+    """
+    real = sys.stderr
+    buf = io.StringIO()
+    try:
+        sys.stderr = buf
+        yield
+    finally:
+        sys.stderr = real
+        if not QUIET:
+            for line in buf.getvalue().splitlines():
+                print(f"[expected-negative] {why}: {line}", file=real)
 
 
 def check_versions() -> str:
@@ -707,31 +735,34 @@ def check_robust_catalog() -> None:
 
     # serve()'s boundary in isolation: whatever a handler raises becomes a
     # -32603 against that request's id, and the loop stays up for the next.
-    orig = mcp_server.handle_request
+    with expected_negative("serve() logs the handler it contained"):
+        orig = mcp_server.handle_request
 
-    def boom(request, catalog_path):
-        if request.get("method") == "boom":
-            raise RuntimeError("handler exploded")
-        return orig(request, catalog_path)
+        def boom(request, catalog_path):
+            if request.get("method") == "boom":
+                raise RuntimeError("handler exploded")
+            return orig(request, catalog_path)
 
-    mcp_server.handle_request = boom
-    try:
-        reqs = "".join(
-            json.dumps(r) + "\n" for r in (
-                {"jsonrpc": "2.0", "id": 7, "method": "boom"},
-                {"jsonrpc": "2.0", "id": 8, "method": "ping"},
+        mcp_server.handle_request = boom
+        try:
+            reqs = "".join(
+                json.dumps(r) + "\n" for r in (
+                    {"jsonrpc": "2.0", "id": 7, "method": "boom"},
+                    {"jsonrpc": "2.0", "id": 8, "method": "ping"},
+                )
             )
-        )
-        out = io.StringIO()
-        assert mcp_server.serve(
-            io.StringIO(reqs), out, Path("nonexistent-catalog.json")
-        ) == 0
-        lines = [json.loads(x) for x in out.getvalue().splitlines() if x.strip()]
-        assert [r.get("id") for r in lines] == [7, 8], lines
-        assert lines[0]["error"]["code"] == -32603, lines[0]
-        assert "result" in lines[1], lines[1]
-    finally:
-        mcp_server.handle_request = orig
+            out = io.StringIO()
+            assert mcp_server.serve(
+                io.StringIO(reqs), out, Path("nonexistent-catalog.json")
+            ) == 0
+            lines = [
+                json.loads(x) for x in out.getvalue().splitlines() if x.strip()
+            ]
+            assert [r.get("id") for r in lines] == [7, 8], lines
+            assert lines[0]["error"]["code"] == -32603, lines[0]
+            assert "result" in lines[1], lines[1]
+        finally:
+            mcp_server.handle_request = orig
 
     # HTTP-lane sibling of the -32603 guard: a catalog that is valid JSON but
     # not an object ([]/null/"x"/42) raises out of catalog.get("entries") on
@@ -752,31 +783,37 @@ def check_robust_catalog() -> None:
             make_handler(bad_cat, "localhost", "http://127.0.0.1", []),
         )
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
-        try:
-            hbase = f"http://127.0.0.1:{httpd.server_address[1]}"
-            for method, url, body in (
-                ("GET", hbase + "/.well-known/ard.json", None),
-                ("GET", hbase + "/agents?pageSize=5", None),
-                ("POST", hbase + "/search",
-                 json.dumps({"query": {"text": "x"}, "federation": "none"})),
-                ("POST", hbase + "/explore",
-                 json.dumps({"resultType": {"facets": [{"field": "type"}]}})),
-            ):
-                req = urllib.request.Request(
-                    url, data=body.encode() if body else None, method=method,
-                    headers={"Content-Type": "application/json"} if body else {},
-                )
-                try:
-                    urllib.request.urlopen(req, timeout=5)
-                except urllib.error.HTTPError as e:
-                    assert e.code == 500, (url, e.code)
-                else:
-                    raise AssertionError(
-                        f"{url} answered 2xx on a non-object catalog"
+        with expected_negative("every route must 500 on a non-object catalog"):
+            try:
+                hbase = f"http://127.0.0.1:{httpd.server_address[1]}"
+                for method, url, body in (
+                    ("GET", hbase + "/.well-known/ard.json", None),
+                    ("GET", hbase + "/agents?pageSize=5", None),
+                    ("POST", hbase + "/search",
+                     json.dumps({"query": {"text": "x"}, "federation": "none"})),
+                    ("POST", hbase + "/explore",
+                     json.dumps(
+                         {"resultType": {"facets": [{"field": "type"}]}}
+                     )),
+                ):
+                    req = urllib.request.Request(
+                        url, data=body.encode() if body else None,
+                        method=method,
+                        headers={
+                            "Content-Type": "application/json"
+                        } if body else {},
                     )
-        finally:
-            httpd.shutdown()
-            httpd.server_close()
+                    try:
+                        urllib.request.urlopen(req, timeout=5)
+                    except urllib.error.HTTPError as e:
+                        assert e.code == 500, (url, e.code)
+                    else:
+                        raise AssertionError(
+                            f"{url} answered 2xx on a non-object catalog"
+                        )
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
 
     # The HTTP lane end to end for a bad-ROW catalog (an object, so NOT the
     # non-object 500 case above): /search and /agents serve the good rows, and
@@ -889,13 +926,12 @@ def check_unicode_tokens() -> None:
     assert total == 0 and hits == [], (total, hits)
 
 
-def main() -> int:
-    check_versions()
-    check_shorten()
-    check_keywords()
-    check_trust()
-    check_robust_catalog()
-    check_unicode_tokens()
+def check_end_to_end() -> str:
+    """The long inline leg: catalogize a temp tree, then drive every lane.
+
+    Split out of main() so a failure here is one named stage among equals.
+    Returns the coverage summary the runner prints for a passing stage.
+    """
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         scripts = root / "scripts"
@@ -964,7 +1000,12 @@ def main() -> int:
             assert "skipping" in said and str(guard_manifest) in said, (
                 reader.__name__, said
             )
-            assert "Is a directory" in said, (reader.__name__, said)
+            # POSIX raises IsADirectoryError; win32 maps the same read to
+            # EACCES ("Permission denied"). Assert the intent - the reader
+            # named the errno it hit - not one libc's wording of it.
+            assert ("Is a directory" in said) or (
+                "Permission denied" in said
+            ), (reader.__name__, said)
 
         # The other half of the same line, end to end: a malformed
         # package.json raises ValueError, and the run must still exit 0,
@@ -1125,6 +1166,60 @@ def main() -> int:
         )
         assert "dropping" in rdup.stderr and "my_tool.py" in rdup.stderr, rdup.stderr
 
+        # 0e. Windows-shaped inputs, pinned without a Windows box: both seams
+        # take an explicit platform flag because the two bugs they close only
+        # reproduce on win32 (invoke saying `python3` where no python3 exists;
+        # a POSIX --output silently mkdir'ing C:\home\...), and CI has no such
+        # runner - os.name here would prove nothing about either.
+        from ard_kit.catalogize import (
+            _extract_argparse_args,
+            guard_posix_paths,
+            interpreter,
+        )
+
+        assert interpreter(windows=True) == "python", interpreter(windows=True)
+        assert interpreter(windows=False) == "python3"
+        # the interpreter every invoke pin below compares against
+        py = interpreter()
+
+        complaint = guard_posix_paths({"output": "/home/x/ai-catalog.json"}, nt=True)
+        assert complaint and "--output" in complaint, complaint
+        # the fix has to name the way through, not just say "wrong path"
+        assert "wsl.localhost" in complaint, complaint
+        # "//host/share" is a real UNC path on win32, not a POSIX root
+        assert guard_posix_paths(
+            {"catalog": "//wsl.localhost/Ubuntu/tmp/c.json"}, nt=True
+        ) is None
+        # repeated flags (--dir is append): the offender is named with its flag
+        first = guard_posix_paths({"dir": ["scripts", "/tmp/x"]}, nt=True)
+        assert first is not None and first.startswith("--dir"), first
+        # and on POSIX a leading slash is a path, not a complaint
+        assert guard_posix_paths(
+            {"output": "/home/x/ai-catalog.json"}, nt=False
+        ) is None
+
+        # 0f. One option, one row. ast.walk descends into subparser setup, so a
+        # script declaring --config twice minted two rows and an agent building
+        # a command line from the schema passed the flag twice. Order-free on
+        # purpose: the contract is dedupe plus first-non-empty-help, not the
+        # order ast.walk happens to yield.
+        dupargs = root / "dupargs.py"
+        dupargs.write_text(
+            "import argparse\n"
+            "p = argparse.ArgumentParser()\n"
+            "p.add_argument('target')\n"
+            "p.add_argument('--config')\n"
+            "sub = p.add_subparsers().add_parser('run')\n"
+            "sub.add_argument('--config', help='run config')\n",
+            encoding="utf-8",
+        )
+        rows = _extract_argparse_args(dupargs)
+        assert len(rows) == 2, rows
+        assert [r["name"] for r in rows].count("--config") == 1, rows
+        assert next(r for r in rows if r["name"] == "--config")["help"] == (
+            "run config"
+        ), rows
+
         # 1. catalogize
         out = root / "ai-catalog.json"
         r = subprocess.run(
@@ -1166,7 +1261,7 @@ def main() -> int:
         ), ids
         # metacharacter filename is shell-quoted in the proposed command
         weird = next(e for e in catalog["entries"] if "weird" in e["identifier"])
-        assert weird["metadata"]["invoke"] == "python3 'scripts/weird; name.py'", weird
+        assert weird["metadata"]["invoke"] == f"{py} 'scripts/weird; name.py'", weird
 
         # 2a. skill + shell + mcp entries: types, invokes, folded description
         by_id = {e["identifier"]: e for e in catalog["entries"]}
@@ -1185,7 +1280,7 @@ def main() -> int:
         assert "urn:air:localhost:script:scripts:dupe_tool" in by_id, ids
         assert by_id["urn:air:localhost:script:scripts:dupe_tool"][
             "metadata"]["invoke"
-        ].startswith("python3 "), by_id.get("urn:air:localhost:script:scripts:dupe_tool")
+        ].startswith(py + " "), by_id.get("urn:air:localhost:script:scripts:dupe_tool")
         assert by_id["urn:air:localhost:script:scripts:dupe_tool.sh"][
             "metadata"]["invoke"
         ] == "bash scripts/dupe_tool.sh", by_id.get(
@@ -1243,16 +1338,19 @@ def main() -> int:
         sidecar = json.loads(out.with_suffix(".inspect.json").read_text())
         scan_id = "urn:air:localhost:script:scripts:scan_subdomains"
         schema = sidecar[scan_id]
-        assert schema["invoke"] == "python3 scripts/scan_subdomains.py", schema
+        assert schema["invoke"] == f"{py} scripts/scan_subdomains.py", schema
         assert schema["arguments"][0] == {
             "name": "domain", "kind": "positional",
             "help": "target domain to enumerate",
         }, schema
         assert schema["arguments"][1]["name"] == "--limit", schema
+        # whole dict, so a sidecar key nobody pinned cannot sneak in: workspace
+        # is what makes a relative invoke runnable from an agent's own cwd
         assert sidecar[skill_id] == {
             "invoke": "cat scripts/my-skill/SKILL.md",
             "description": skill["description"],
             "arguments": [],
+            "workspace": str(Path(root).resolve()),
         }, sidecar[skill_id]
         assert sidecar["urn:air:localhost:script:scripts:rotate_certs.sh"][
             "arguments"
@@ -1413,6 +1511,7 @@ def main() -> int:
             "invoke": "http://127.0.0.1:8420/mcp",
             "description": "MCP server memory-gw (http).",
             "arguments": [],
+            "workspace": str(Path(mcproot).resolve()),
         }, msidecar
 
         # A workspace that is nothing but a client config is still
@@ -1442,6 +1541,7 @@ def main() -> int:
             _page_token_decode,
             _page_token_encode,
             default_public_url,
+            health_payload,
             make_handler,
             query_fingerprint,
             search_catalog,
@@ -1934,6 +2034,7 @@ def main() -> int:
             "invoke": "cat scripts/my-skill/SKILL.md",
             "description": skill["description"],
             "arguments": [],
+            "workspace": str(Path(root).resolve()),
         }, insp_skill
         try:
             urllib.request.urlopen(base + "/inspect?identifier=urn:air:nope")
@@ -1972,12 +2073,26 @@ def main() -> int:
         port2 = server2.server_address[1]
         threading.Thread(target=server2.serve_forever, daemon=True).start()
         base2 = f"http://127.0.0.1:{port2}"
-        urllib.request.urlopen(base2 + "/health")  # open by design
+        # /health stays open by design and says whether the gate is on: a bare
+        # 401 on everything else reads as "registry broken" to a caller that
+        # never learned the token is deliberate.
+        from ard_kit import __version__
+
+        health = json.loads(urllib.request.urlopen(base2 + "/health").read())
+        assert health["status"] == "ok", health
+        assert health["auth"] == "required", health
+        assert health["version"] == __version__, health
+        assert health["specVersion"] == "1.0", health
+        assert isinstance(health["entries"], int) and health["entries"] > 0, health
+        assert health["catalogGeneratedAt"].endswith("Z"), health
+        assert health["catalog"] == str(out), health  # no --public-url: local
         try:
             urllib.request.urlopen(base2 + "/ai-catalog.json")
             raise AssertionError("manifest should 401 without bearer token")
         except urllib.error.HTTPError as e:
             assert e.code == 401, e.code
+            body = json.loads(e.read())
+            assert "ARD_REGISTRY_TOKEN" in body["hint"], body
         # auth applies to POST /search and GET /inspect as well
         for path, data in (
             ("/search", b'{"query": {"text": "subdomains"}}'),
@@ -1997,7 +2112,96 @@ def main() -> int:
             base2 + "/ai-catalog.json", headers={"Authorization": "Bearer sekrit"}
         )
         assert json.loads(urllib.request.urlopen(ok).read())["specVersion"] == "1.0"
+
+        # 5c. doctor: a preflight whose verdict is always "passed" is
+        # decoration, so both ends of the exit status are pinned - green
+        # against the live token registry above, red without the token.
+        # ARD_DOCTOR is inherited by the harness check on purpose: it pins the
+        # guard that stops doctor -> selfcheck -> doctor from nesting.
+        import os
+        import shutil
+
+        from ard_kit import doctor
+
+        dok_env = {
+            **os.environ, "ARD_REGISTRY_TOKEN": "sekrit", "ARD_DOCTOR": "1",
+        }
+        dok = subprocess.run(
+            [sys.executable, "-m", "ard_kit.doctor", "--catalog", str(out),
+             "--url", base2, "--timeout", "5"],
+            cwd=str(HERE), capture_output=True, text=True, env=dok_env,
+        )
+        assert dok.returncode == 0, (dok.returncode, dok.stdout, dok.stderr)
+        assert "FAIL:" not in dok.stdout, dok.stdout
+        for label in (
+            "interpreter", "bin/ard-* on PATH", "bin/ard-verify runnable",
+            "catalog path", "registry /health", "search probe", "selfcheck",
+            "verdict",
+        ):
+            assert label in dok.stdout, (label, dok.stdout)
+        assert "already inside an ard-doctor run" in dok.stdout, dok.stdout
+        assert "passed" in dok.stdout.splitlines()[-1], dok.stdout
+
+        noauth = subprocess.run(
+            [sys.executable, "-m", "ard_kit.doctor", "--catalog", str(out),
+             "--url", base2, "--timeout", "5"],
+            cwd=str(HERE), capture_output=True, text=True,
+            env={k: v for k, v in dok_env.items() if k != "ARD_REGISTRY_TOKEN"},
+        )
+        assert noauth.returncode == 1, (noauth.returncode, noauth.stdout)
+        assert "401" in noauth.stdout, noauth.stdout
+        # the report owes the reader a way out, not just a verdict
+        assert "hint:" in noauth.stdout and "next:" in noauth.stdout, noauth.stdout
+
+        # A wrapper found only under this checkout's bin/ runs for the doctor
+        # and for nobody else, so the row must not claim PATH. This is the
+        # green light a fresh install cannot be allowed to fake.
+        real_which = shutil.which
+        try:
+            shutil.which = lambda name, *a, **k: None
+            off_path = doctor.check_wrappers()
+            assert off_path.status == doctor.WARN, off_path
+            assert "only in" in off_path.detail, off_path
+            assert "not on PATH" in off_path.detail, off_path
+            assert str(doctor.bin_dir()) in off_path.next, off_path
+            shutil.which = lambda name, *a, **k: f"/usr/bin/{name}"
+            assert doctor.check_wrappers().status == doctor.OK
+        finally:
+            shutil.which = real_which
         server2.shutdown()
+
+        # 5b. health payload without a socket: --public-url narrows the path
+        # to the file name, an unreadable catalog degrades instead of claiming
+        # "ok", and the entry count is re-read once mtime/size move.
+        assert health_payload(out, "sekrit", True, {})["catalog"] == out.name
+        assert health_payload(out, None, True, {})["auth"] == "none"
+        degraded = health_payload(root / "gone-catalog.json", None, False, {})
+        assert degraded["status"] == "degraded", degraded
+        assert "catalogError" in degraded, degraded
+        notobj = root / "notobj-catalog.json"
+        notobj.write_text("[]", encoding="utf-8")
+        assert health_payload(notobj, None, False, {})["status"] == "degraded"
+
+        cached = root / "health-cache.json"
+        cache: dict = {}
+        cached.write_text(
+            json.dumps({"specVersion": "1.0", "entries": [{"identifier": "a"}]}),
+            encoding="utf-8",
+        )
+        assert health_payload(cached, None, False, cache)["entries"] == 1
+        assert health_payload(cached, None, False, cache)["entries"] == 1
+        cached.write_text(
+            json.dumps(
+                {
+                    "specVersion": "1.0",
+                    "entries": [{"identifier": "a"}, {"identifier": "b"}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        assert health_payload(cached, None, False, cache)["entries"] == 2, (
+            "entry count must not survive a catalog rewrite"
+        )
 
         # 6. MCP front: same catalog, stdio JSON-RPC instead of HTTP
         from ard_kit.mcp_server import call_tool, handle_request
@@ -2370,7 +2574,8 @@ def main() -> int:
         # its 3s timeout instead of being refused immediately.
         peer.shutdown()
         peer.server_close()
-        alone = fed_search({"query": fed_query, "federation": "auto"})
+        with expected_negative("a dead peer degrades to the local answer"):
+            alone = fed_search({"query": fed_query, "federation": "auto"})
         assert alone["totalResults"] == local_total, alone
         assert all(
             r["source"] == "http://127.0.0.1" for r in alone["results"]
@@ -2542,13 +2747,89 @@ def main() -> int:
         )
         assert rh2.returncode == 0 and "bin ignored" not in rh2.stderr, rh2.stderr
 
-    print(
-        "selfcheck OK: catalogize -> urn:air entries (py/sh/skill/mcp) + inspect sidecar, "
+    return (
+        "catalogize -> urn:air entries (py/sh/skill/mcp) + inspect sidecar, "
         "ranking, manifest advert, explore facets, /search + /agents paging, "
         "/inspect, bearer auth, MCP front, federation, declared entry points, "
         "package.json bin support (string, scoped, object), root .mcp.json lane, "
         "malformed-catalog per-entry degradation + serve() -32603 containment"
     )
+
+
+# Stage name -> callable, in the order they ran when this was one main().
+# A stage may return a str (printed as its summary) or None.
+STAGES = (
+    ("versions", check_versions),
+    ("shorten", check_shorten),
+    ("keywords", check_keywords),
+    ("trust", check_trust),
+    ("robust-catalog", check_robust_catalog),
+    ("unicode-tokens", check_unicode_tokens),
+    ("end-to-end", check_end_to_end),
+)
+
+USAGE = """usage: selfcheck.py [--quiet]
+
+  --quiet      verdict line only (PASS: N/M or FAIL: N/M)
+  -h, --help   this text
+
+Exit 0 = every stage passed, 1 = a stage failed, 2 = bad argument.
+"""
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run every stage and report each one, pass or fail.
+
+    A stage that raises no longer aborts the run: on a fresh machine the
+    operator needs the whole list of what is broken in one pass, not a
+    fix-rerun-fix loop. CI calls this with no arguments (.gitlab-ci.yml and
+    the per-clone pre-push hook), so verbose stays the default.
+    """
+    global QUIET
+
+    args = list(sys.argv[1:] if argv is None else argv)
+    if "-h" in args or "--help" in args:
+        print(USAGE, end="")
+        return 0
+    unknown = [a for a in args if a != "--quiet"]
+    if unknown:
+        print(f"selfcheck: unknown argument {unknown[0]!r}", file=sys.stderr)
+        print(USAGE, file=sys.stderr, end="")
+        return 2
+    QUIET = "--quiet" in args
+
+    # --quiet means "the verdict and nothing else". The test registries log
+    # every request to stderr and two blocks provoke errors on purpose, so
+    # the whole run's stderr is swallowed; a failing stage still reaches the
+    # verdict because format_exc() does not go through sys.stderr.
+    sink = (
+        contextlib.redirect_stderr(io.StringIO())
+        if QUIET
+        else contextlib.nullcontext()
+    )
+    failed: list[tuple[str, str]] = []
+    with sink:
+        for name, stage in STAGES:
+            try:
+                summary = stage()
+            except Exception:
+                tail = traceback.format_exc().strip().splitlines()[-1]
+                failed.append((name, tail))
+                if not QUIET:
+                    print(f"FAIL {name}", file=sys.stderr)
+                    traceback.print_exc()
+            else:
+                if not QUIET:
+                    extra = f": {summary}" if isinstance(summary, str) else ""
+                    print(f"ok {name}{extra}")
+
+    total = len(STAGES)
+    if failed:
+        print(f"FAIL: {len(failed)}/{total} stages")
+        for name, tail in failed:
+            print(f"  {name}: {tail}")
+        return 1
+    print(f"PASS: {total}/{total} stages")
     return 0
 
 

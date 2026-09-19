@@ -23,6 +23,9 @@ Extension (monid-style discover -> inspect -> run):
     (served from the ai-catalog.inspect.json sidecar catalogize.py writes)
   - optional auth:    --token requires `Authorization: Bearer <token>` on
     every endpoint except /health
+  - liveness:         GET  /health -> {status, version, auth, specVersion,
+    entries, catalogGeneratedAt, catalog}; open by design, so --public-url
+    narrows `catalog` to the file name instead of the local path
 
 Search is a stdlib token-overlap scorer over displayName, description, tags,
 aliases and representativeQueries. The catalog file is re-read on every
@@ -55,7 +58,7 @@ docs/decisions.md.
 Usage:
     python3 -m ard_kit.registry --catalog ai-catalog.json --host 127.0.0.1 \
         --port 8080 --domain scripts.local --upstreams https://peer.example.com
-    ard-registry --catalog ai-catalog.json   # installed console script
+    ard-registry --catalog ai-catalog.json   # ard-registry.cmd on Windows
 """
 
 from __future__ import annotations
@@ -69,6 +72,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -76,7 +80,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from ard_kit import trust
+from ard_kit import __version__, trust
+from ard_kit.catalogize import guard_posix_paths
 
 # ponytail: Unicode word chars minus '_'. Byte-identical to the old [a-z0-9]+ on
 # pre-lowered ASCII, but a Cyrillic/Greek/CJK query or description now tokenizes
@@ -530,6 +535,65 @@ def load_catalog(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def catalog_facts(path: Path, cache: dict[str, Any]) -> dict[str, Any]:
+    """Catalog facts for /health, parsed only when the file changed.
+
+    /health is the one endpoint the token does not cover, so a liveness probe
+    must not cost a multi-megabyte JSON parse: stat decides, and the count is
+    reused until mtime or size moves. Two racing probes can parse twice; both
+    write the same values.
+    """
+    try:
+        st = path.stat()
+    except OSError as exc:
+        return {"catalogError": str(exc)}
+    key = (st.st_mtime_ns, st.st_size)
+    if cache.get("key") != key:
+        try:
+            catalog = load_catalog(path)
+        except (OSError, json.JSONDecodeError) as exc:
+            return {"catalogError": str(exc)}
+        if not isinstance(catalog, dict):
+            return {"catalogError": "catalog is not a JSON object"}
+        entries = catalog.get("entries")
+        cache.clear()
+        cache["key"] = key
+        cache["specVersion"] = catalog.get("specVersion")
+        cache["entries"] = len(entries) if isinstance(entries, list) else 0
+    return {
+        "specVersion": cache.get("specVersion"),
+        "entries": cache.get("entries"),
+        # The catalog schema allows only specVersion/host/entries, so the
+        # generation time is the file's mtime, not a field inside it.
+        "catalogGeneratedAt": time.strftime(
+            "%Y-%m-%dT%H:%M:%SZ", time.gmtime(st.st_mtime)
+        ),
+    }
+
+
+def health_payload(
+    catalog_path: Path, token: str | None, public: bool, cache: dict[str, Any]
+) -> dict[str, Any]:
+    """The liveness body: what a caller needs before it blames the network.
+
+    `auth` is here because a 401 on every endpoint reads as "registry broken"
+    to a caller that never learned the gate is deliberate, and `entries`
+    separates "catalog is empty" from "catalog path is wrong". The absolute
+    path narrows to the file name once --public-url says other machines can
+    reach this: a local filesystem layout is not public information. Status
+    degrades rather than lying "ok" when the catalog cannot be read.
+    """
+    facts = catalog_facts(catalog_path, cache)
+    payload: dict[str, Any] = {
+        "status": "degraded" if "catalogError" in facts else "ok",
+        "version": __version__,
+        "auth": "required" if token else "none",
+        "catalog": catalog_path.name if public else str(catalog_path),
+    }
+    payload.update(facts)
+    return payload
+
+
 # Spec 5.3.4 List, Appendix A: "field=value" clauses joined by AND, with OR
 # inside one field via commas. The spec only sketches the grammar, so what
 # this parser does not recognise is a 400 rather than a silent match-all.
@@ -700,8 +764,10 @@ def make_handler(
     public_url: str,
     upstreams: list[str],
     token: str | None = None,
+    public: bool = False,
 ) -> type[BaseHTTPRequestHandler]:
     inspect_path = catalog_path.with_suffix(".inspect.json")
+    health_cache: dict[str, Any] = {}
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, code: int, payload: Any) -> None:
@@ -721,7 +787,17 @@ def make_handler(
             # Constant-time: a plain == leaks the token byte by byte.
             if hmac.compare_digest(auth, f"Bearer {token}"):
                 return True
-            self._send(401, {"error": "invalid or missing bearer token"})
+            self._send(
+                401,
+                {
+                    "error": "invalid or missing bearer token",
+                    # Without a next step a 401 sends the operator to restart
+                    # a registry that is working exactly as configured.
+                    "hint": "set ARD_REGISTRY_TOKEN; the value comes from "
+                    "whoever started this registry (GET /health reports "
+                    "whether auth is on, and stays open)",
+                },
+            )
             return False
 
         def _fail_internal(self, exc: BaseException) -> None:
@@ -794,7 +870,9 @@ def make_handler(
                 )
                 self._send(code, payload)
             elif self.path in ("/", "/health"):
-                self._send(200, {"status": "ok", "catalog": str(catalog_path)})
+                self._send(
+                    200, health_payload(catalog_path, token, public, health_cache)
+                )
             else:
                 self._send(404, {"error": "not found"})
 
@@ -1009,6 +1087,14 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    # A POSIX --catalog resolves under the system drive on Windows instead of
+    # failing, so the operator gets "catalog not found" naming a path they
+    # never typed. Refuse at the door.
+    path_error = guard_posix_paths({"catalog": args.catalog})
+    if path_error:
+        print(f"ERROR: {path_error}", file=sys.stderr)
+        return 2
+
     token = args.token if args.token is not None else os.environ.get(
         "ARD_REGISTRY_TOKEN"
     )
@@ -1050,7 +1136,17 @@ def main() -> int:
 
     server = ThreadingHTTPServer(
         (args.host, args.port),
-        make_handler(catalog_path, args.domain, public_url, upstreams, token),
+        make_handler(
+            catalog_path,
+            args.domain,
+            public_url,
+            upstreams,
+            token,
+            # --public-url is the operator saying other machines reach this,
+            # which is when /health stops naming the local catalog path. The
+            # loopback default keeps it: there is nobody else to read it.
+            public=args.public_url is not None,
+        ),
     )
     print(
         "ARD registry on " + default_public_url(args.host, args.port)
@@ -1062,8 +1158,7 @@ def main() -> int:
     print(f"  search:   POST /search   (upstreams: {upstreams or 'none'})")
     print("  explore:  POST /explore  (facet counts over the matched set)")
     print(f"  verify:   ard-verify --catalog {catalog_path}   (trust verdicts)")
-    if token:
-        print("  auth:     bearer token required (except /health)")
+    print(f"  health:   GET  /health   (open; auth: {'required' if token else 'none'})")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

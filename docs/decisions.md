@@ -200,6 +200,69 @@ period that ended its sentence, and dropping it lost the one keyword the tail
 was worth. Stripping first is also wrong, it would have turned `./scripts` into
 a clean-looking keyword. `check_keywords()` in selfcheck.py holds these cases.
 
+**`invoke` names the interpreter of the machine that built the catalog, and its
+paths use forward slashes.** `metadata.invoke` hardcoded `python3`, which does
+not exist on a stock Windows install - there is `python.exe`, `py.exe`, and a
+Microsoft Store stub that opens the store instead of running anything - so 1399
+of the station's 1740 rows, 80.4%, proposed a command that could not run there.
+`interpreter()` resolves the name once per scan, `python` on win32 and `python3`
+everywhere else: a catalog built on Windows is runnable on Windows and one built
+on Linux is byte-identical to before. Rejected alternatives: `$(PYTHON)
+script.py` puts a shell substitution into the one field `trust.py` screens for
+shell chaining, which would mark every honest row SUSPECT; `invoke.windows`
+beside `invoke` adds a second command field that the chain screen, the
+entry/sidecar invoke invariant and every pin would have to learn about, plus
+~70 KB to the station catalog, to say what one resolved name already says;
+`sys.executable` is precise and leaks the building machine's filesystem,
+including a venv name that does not exist on the reader's box. Paths inside the
+command go through `as_posix()`, because an agent whose shell is Git Bash reads
+`scripts\ops\foo.py` as `scriptsopsfoo.py` while cmd.exe accepts forward
+slashes - it costs nothing on Windows and stops lying everywhere else.
+`metadata.path` keeps the native spelling: it is a location, not a command.
+
+**The inspect sidecar carries the workspace beside the invoke.** Every invoke
+in it is relative, so an agent whose cwd is not the scan root ran the command in
+the wrong directory and got a missing-file error naming a path that exists.
+`/inspect` is this package's extension rather than spec, so its schema is free
+to grow a key, and `main()` sets it in one pass over every lane
+(`schema.setdefault("workspace", ...)`) instead of per lane, which is also what
+covers lanes that do not exist yet. It lands in the sidecar and not in
+`metadata` because the manifest requires metadata values to be scalars, and the
+sidecar is already where the non-scalar invoke schema lives. Absolute paths in
+`invoke` were the other option and were rejected: they pin the catalog to one
+machine's filesystem, which the federation merge then serves to another.
+
+**One option, one row in the argument schema.** `_extract_argparse_args` walks
+the whole AST, so a script that configures a subparser re-declaring `--config`
+minted one row per declaration - 50 of the station's 1740 inspect rows carried a
+duplicate argument name (`waydroid_device_profile` had three `--config`, two of
+them with empty `help`), and an agent building a command line from the schema
+passed the flag twice. Rows are collected into a dict keyed by `(name, kind)`
+and returned in insertion order, first non-empty `help` winning; the empty one
+is the common case (2444 arguments had no help at all), so merging is what keeps
+the row useful rather than merely unique. selfcheck asserts the count and the
+merged help and not the row order, because `ast.walk` order is not part of the
+contract.
+
+**A POSIX path in a flag is refused on Windows instead of resolved.** On win32
+`Path("/home/x/ai-catalog.json").is_absolute()` is False - one leading slash is
+not a root without a drive - so the `if not path.is_absolute()` branch joined it
+onto the cwd and `--output` then `mkdir(parents=True)`'d
+`C:\home\ameobius\projects\...`, a tree the operator's own contract forbids and
+nobody asked for. `guard_posix_paths()` runs right after `parse_args()` in all
+four CLIs (catalogize exits 1; registry, mcp_server and trust exit 2, matching
+what "cannot load" already returns there), and the complaint names the path
+Windows would have resolved to, a Windows-path example, and the
+`\\wsl.localhost\<distro>\...` UNC form - reading a catalog that lives inside
+WSL is the actual Windows use case, so the error has to carry the way through.
+`//` stays legal: that is UNC, not a POSIX root. The helper lives in
+`catalogize.py` rather than a new `paths.py` because catalogize is stdlib-only
+*and* selfcheck runs it as a bare file in 14 places with no PYTHONPATH, so
+anything it imported from the package would ImportError; the other three modules
+already import from it, and none of them is run bare. Both helpers take a
+platform seam (`windows=`, `nt=`) and selfcheck pins them through it, because CI
+has no Windows runner and `os.name` on a Linux runner would prove nothing.
+
 ## Cursors and paging
 
 **A page cursor names the row it last delivered, not a position.**
@@ -304,6 +367,21 @@ load-bearing in `selfcheck.py`, `bench/bench.py`, the federation merge in
 `registry.py` and the README. Removing it is a breaking change for readers of
 `/search` and belongs in a release with a migration note, not folded into a
 conformance fix.
+
+**The `entries`/`results` confusion is fixed in the prose, not with an alias
+key.** `skills/ard-registry/SKILL.md` said `/search` "returns entries" - the
+catalog file's own key, and the name `/health` reports a row *count* under - and
+a Windows onboarding agent reading that sentence literally parsed an empty list
+out of a working registry and reported the catalog as empty. Serving both keys
+would add a second off-spec field to a `SearchResponse` that is
+`additionalProperties: false`, in the same category as `totalResults` above but
+with nothing load-bearing reading it, to cover one stale sentence. The skill
+names `results`/`totalResults`/`pageToken` instead, and states the `/agents`
+(`items`/`total`) and `/explore` (`resultType`/`facets`) envelopes beside it:
+documenting one shape is what invited the guess that the others share it.
+Verified against the live station registry (1739 entries) - `/search` top-level
+keys `['pageToken', 'query', 'results', 'totalResults']`, `/agents`
+`['items', 'pageToken', 'total']`, `/explore` `['facets', 'resultType']`.
 
 ## Federation
 
@@ -447,6 +525,79 @@ tracked payload rides with them; a version spent as a signal to a local tool is
 a spent public contract, not a release. A spent number is never reused - the
 next release takes the next number, so `v0.15.8` is not tagged and 0.15.8 not
 published even if a real payload lands later.
+
+## Install preflight (`ard-doctor`)
+
+Added by the 2026-09-19 Windows onboarding report, whose last finding was that
+no step of the form "installed the plugin -> proved it is ready" existed
+anywhere: the six things a newcomer had to get right (interpreter name, wrapper
+resolution, `.mcp.json` shape, registry auth, catalog path, harness) were six
+separate surprises spread over an afternoon, each discovered by a tool failing
+somewhere other than at the point of the mistake. One preflight command closes
+all six at once, so `ard-doctor` is that command - seven checks in chain order,
+printed as they complete, exit status as the verdict.
+
+- **Chain order, cheap-and-blocking first:** interpreter -> `bin/ard-*` on PATH
+  -> one wrapper actually runnable -> catalog path -> registry `/health` ->
+  search probe -> harness. A check is placed before another only when the second
+  cannot mean anything if the first fails: no interpreter makes the wrapper probe
+  decoration, no catalog makes `/health` and the probe decoration. The harness is
+  last because it is the slow one (7.2 s here) and a preflight that hides its own
+  progress behind a minute of silence reads as a hang.
+- **Every failure carries a `hint:` and a `next:`** - why it matters to the
+  caller, and a command that can be pasted. A verdict without a way out sends the
+  reader back to the report that motivated this section. The pairing of `/health`
+  and the search probe is what makes the hint specific: the probe reads the
+  health body's `auth` field, so a 401 with `auth: required` says "export the
+  token" and a 401 with `auth: none` says something is wrong with the server.
+- **Warnings pass, failures do not.** Exit 1 is reserved for `FAIL`; `WARN` and
+  `SKIP` are reported and counted in the verdict line but leave the status at 0.
+  A developer working from a checkout has every wrapper under `bin/` and none on
+  PATH, and that install is not broken - it is just not a shell-away install. A
+  preflight that fails on its own maintainer's normal setup gets run once and
+  then not run.
+- **"Found on PATH" and "found in this checkout" are counted apart.** `wrapper()`
+  resolves PATH first and falls back to `bin/`, which is right for *running*
+  something and wrong for *reporting* it: the union printed
+  `bin/ard-* on PATH ..... 5 of 5 found` on a machine where `command -v
+  ard-doctor` answered nothing at all. That is a green light over a broken
+  install - the exact failure mode this command exists to prevent - so the row
+  now says `WARN: 5 of 5 found (ard-doctor only in <checkout>/bin, not on PATH)`.
+- **The search probe queries a term taken from the catalog itself**
+  (`entries[0].displayName`, falling back to a fixed phrase only when the
+  catalog yields none). A fixed probe phrase returns `totalResults 0` on any
+  small or freshly built catalog and would WARN on a healthy install - noise
+  trains the reader to ignore the row that is actually load-bearing. On the
+  station catalog: `1 returned, totalResults 9 for 'HIVE_SUPERVISOR'`.
+- **`ARD_DOCTOR` guards the harness against nesting.** The harness pins the
+  doctor and the doctor runs the harness, so without the marker
+  doctor -> selfcheck -> doctor -> ... is a fork bomb with a progress bar. The
+  guard answers `SKIP: already inside an ard-doctor run` and the pin inherits the
+  marker on purpose, which makes the pin prove the guard rather than merely
+  tolerate it. `SKIP` also covers a missing `selfcheck.py`: the harness ships in
+  the checkout and not in the wheel, so an installed copy cannot prove itself and
+  must say so instead of failing on a file that was never meant to be there.
+- **The token is named, never printed** - `ARD_REGISTRY_TOKEN set (32 chars)`.
+  A preflight is run in front of an operator, pasted into a report and executed
+  in CI logs; one that echoes the bearer token turns a diagnostic into a leak.
+- **`guard_posix_paths` is deliberately not called in `main()`.** The guard
+  exists to stop a *writer* minting `C:\home\...` from a POSIX `--output`, and
+  the doctor writes nothing: its `--catalog` is read-only, and refusing a
+  POSIX-shaped path there would close off the one legitimate way to read a WSL
+  catalog from Windows Python (a `//wsl.localhost/...` UNC path, which the guard
+  already passes through).
+
+The pin lives in the harness's stage 5c and holds **both ends of the exit
+status**: green against the live token-authenticated registry started two
+sections earlier (exit 0, no `FAIL:` in the output, all eight row labels present,
+the SKIP marker, `passed` in the last line) and red with the token removed (exit
+1, `401`, `hint:`, `next:`), plus a unit pin on `check_wrappers` with
+`shutil.which` patched to answer nothing. Both ends, because a preflight whose
+verdict is always "passed" is decoration and only the red leg can tell the two
+apart. Two targeted flips confirmed the pin bites: forcing `off_path = []` failed
+on `AssertionError: Check(label='bin/ard-* on PATH', status='ok', detail='5 of 5
+found')`, and neutering the failure branch failed on `returncode 0` where 1 was
+expected.
 
 ## Known trade-offs
 
@@ -604,3 +755,11 @@ libraries, npm `scripts` and workspaces, a hand-rolled parser for any format
 that the standard library already reads, merging two manifests in one
 workspace, and reading a host's post-connect description cache to put tool
 names into a server card.
+
+Also out of the doctor: a `--json` mode (add one when a machine reader exists -
+today the only consumer is a human or an agent reading the same stdout), an
+`ARD_CATALOG` environment variable (a second source of truth for the catalog
+path is a second thing the preflight would have to explain; `--catalog` with its
+`ai-catalog.json` default is the only one), and a `--no-selfcheck` flag (the two
+legitimate reasons not to run the harness - no file, already inside one - are
+already `SKIP`, and a flag would add a third reason that is just impatience).

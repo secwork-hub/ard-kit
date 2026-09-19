@@ -53,6 +53,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+from ard_kit.catalogize import guard_posix_paths
+
 # ponytail: the runtime is stdlib-only by declared invariant (see the header of
 # pyproject.toml), so Ed25519 is guard-imported rather than depended on. The
 # ceiling: without `cryptography` a detached JWS cannot be checked at all, and
@@ -598,6 +600,17 @@ def main(argv: list[str] | None = None) -> int:
         help="Print only flagged rows (and the summary unless --json).",
     )
     args = parser.parse_args(argv)
+
+    # A POSIX path would resolve under the system drive on Windows, and the
+    # "cannot load catalog" line that follows would name a path nobody typed.
+    path_error = guard_posix_paths({
+        "catalog": args.catalog,
+        "attestation": args.attestation,
+        "jwks": args.jwks,
+    })
+    if path_error:
+        print(f"ard-verify: {path_error}", file=sys.stderr)
+        return 2
 
     if args.attestation:
         try:

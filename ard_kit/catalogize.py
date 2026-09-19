@@ -231,6 +231,53 @@ def _extract_keywords(docstring: str, filepath: Path) -> list[str]:
     return unique[:15]
 
 
+def interpreter(*, windows: bool | None = None) -> str:
+    """The Python command that runs a script on the cataloguing machine.
+
+    Windows installs ship python.exe/py.exe and no python3, so a literal
+    "python3" baked into metadata.invoke made most of a catalog dead on
+    arrival there. `windows` is a test seam; os.name decides at runtime.
+    """
+    nt = os.name == "nt" if windows is None else windows
+    return "python" if nt else "python3"
+
+
+def _posix_path_error(flag: str, raw: str, *, nt: bool | None = None) -> str | None:
+    """Complaint for a POSIX absolute path in a CLI flag, or None."""
+    is_nt = os.name == "nt" if nt is None else nt
+    # "//host/share" is UNC and real on win32. A single leading slash is a
+    # POSIX root, which pathlib reports as *not* absolute there - so it
+    # silently resolves under the system drive instead of failing.
+    if not is_nt or not raw.startswith("/") or raw.startswith("//"):
+        return None
+    unc = "\\\\wsl.localhost\\<distro>" + raw.replace("/", "\\")
+    return (
+        f"--{flag} {raw!r} is a POSIX path; Windows Python resolves it to "
+        f"{os.path.abspath(raw)} instead of failing. Pass a Windows path "
+        f"(D:\\project\\...) or, for a file inside WSL, the UNC form {unc} "
+        "(wsl -l -q lists distros)."
+    )
+
+
+def guard_posix_paths(flags: dict[str, Any], *, nt: bool | None = None) -> str | None:
+    """First POSIX-path complaint across {flag: value | [values]}, or None.
+
+    Every ard-kit CLI takes a path flag and resolves it with pathlib, so the
+    Windows trap is shared - and so is the guard. Callers print the result and
+    exit non-zero instead of creating a C:\\home\\... tree.
+    """
+    is_nt = os.name == "nt" if nt is None else nt
+    if not is_nt:
+        return None
+    for flag, value in flags.items():
+        for raw in value if isinstance(value, (list, tuple)) else [value]:
+            if isinstance(raw, str):
+                error = _posix_path_error(flag, raw, nt=True)
+                if error:
+                    return error
+    return None
+
+
 def _extract_argparse_args(filepath: Path) -> list[dict[str, Any]]:
     """Best-effort CLI argument list from add_argument() calls (static only).
 
@@ -243,7 +290,11 @@ def _extract_argparse_args(filepath: Path) -> list[dict[str, Any]]:
         tree = ast.parse(source, filename=str(filepath))
     except (OSError, SyntaxError):
         return []
-    args: list[dict[str, Any]] = []
+    # One option, one row. ast.walk also descends into subparser setup, so a
+    # script declaring --config twice used to mint two rows for one flag, and
+    # an agent building a command line from the schema passed it twice. First
+    # non-empty help wins; insertion order is preserved.
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
     for node in ast.walk(tree):
         if (
             not isinstance(node, ast.Call)
@@ -262,15 +313,15 @@ def _extract_argparse_args(filepath: Path) -> list[dict[str, Any]]:
         for kw in node.keywords:
             if kw.arg == "help" and isinstance(kw.value, ast.Constant):
                 help_text = str(kw.value.value)
-        positional = not names[0].startswith("-")
-        args.append(
-            {
-                "name": names[0],
-                "kind": "positional" if positional else "option",
-                "help": textwrap.dedent(help_text).strip()[:200],
-            }
-        )
-    return args
+        name = names[0]
+        kind = "positional" if not name.startswith("-") else "option"
+        help_text = textwrap.dedent(help_text).strip()[:200]
+        prior = rows.get((name, kind))
+        if prior is None:
+            rows[(name, kind)] = {"name": name, "kind": kind, "help": help_text}
+        elif help_text and not prior["help"]:
+            prior["help"] = help_text
+    return list(rows.values())
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -416,7 +467,11 @@ def _script_entry(
         **({"representativeQueries": rq} if len(rq) >= 2 else {}),
         "metadata": {
             "keywords": ", ".join(keywords),
-            "invoke": f"{interpreter} {shlex.quote(str(rel))}",
+            # Forward slashes in the path: the catalog is read by agents whose
+            # shell may be Git Bash, where a backslash escapes the next
+            # character. cmd.exe accepts forward slashes too, so this loses
+            # nothing on Windows and stops lying everywhere else.
+            "invoke": f"{interpreter} {shlex.quote(rel.as_posix())}",
             "path": str(rel),
             "workspace": str(root),
             "docstring": docstring[:500] if docstring else "",
@@ -859,6 +914,9 @@ def catalog_directory(
     """
     entries: list[dict[str, Any]] = []
     schemas: dict[str, Any] = {}
+    # Resolved once per scan: the interpreter name belongs to the machine
+    # building the catalog, so a Windows-built catalog says `python`.
+    py = interpreter()
 
     if not scan_dir.is_dir():
         return entries, schemas
@@ -875,7 +933,7 @@ def catalog_directory(
 
         keywords = _extract_keywords(docstring, filepath)
         entry = _script_entry(
-            filepath, root, domain, short_desc, keywords, docstring, "python3"
+            filepath, root, domain, short_desc, keywords, docstring, py
         )
         entries.append(entry)
         schemas.setdefault(entry["identifier"], {
@@ -970,14 +1028,14 @@ def catalog_directory(
             **({"representativeQueries": rq} if len(rq) >= 2 else {}),
             "metadata": {
                 "keywords": ", ".join(keywords),
-                "invoke": f"cat {shlex.quote(str(rel / 'SKILL.md'))}",
+                "invoke": f"cat {shlex.quote((rel / 'SKILL.md').as_posix())}",
                 "path": str(rel / "SKILL.md"),
                 "workspace": str(root),
                 "docstring": desc_full[:500],
             },
         })
         schemas.setdefault(identifier, {
-            "invoke": f"cat {shlex.quote(str(rel / 'SKILL.md'))}",
+            "invoke": f"cat {shlex.quote((rel / 'SKILL.md').as_posix())}",
             "description": desc,
             "arguments": [],
         })
@@ -1018,6 +1076,15 @@ def main() -> int:
         help="Suppress stdout output.",
     )
     args = parser.parse_args()
+
+    # A POSIX path in any flag resolves under the system drive on Windows
+    # instead of failing, and --output then mkdir()s a tree nobody asked for.
+    path_error = guard_posix_paths(
+        {"output": args.output, "workspace": args.workspace, "dir": args.dirs}
+    )
+    if path_error:
+        print(f"ERROR: {path_error}", file=sys.stderr)
+        return 1
 
     # Determine workspace root
     workspace = Path(args.workspace).resolve() if args.workspace else Path.cwd()
@@ -1122,6 +1189,12 @@ def main() -> int:
             continue
         seen[ident] = entry
         deduped.append(entry)
+
+    # The sidecar is what an agent reads before building a command line, and
+    # every invoke in it is relative. Carry the workspace beside it so the
+    # command is runnable from any cwd. One pass covers every lane.
+    for schema in all_schemas.values():
+        schema.setdefault("workspace", str(workspace))
 
     # Whole-output invariant gate (two contracts, one pass). The catalog is
     # written from deduped (first-wins) and the sidecar from all_schemas, so:

@@ -10,10 +10,12 @@ as MCP tools.
 Wire format is the MCP stdio transport: newline-delimited JSON-RPC 2.0,
 one request object per line in, one response object per line out.
 
-    {"mcpServers": {"ard": {"command": "python3",
-                            "args": ["-m", "ard_kit.mcp_server",
-                                     "--catalog", "ai-catalog.json"],
-                            "cwd": "/path/to/ard-kit"}}}
+    {"mcpServers": {"ard-kit": {"command": "./bin/ard-mcp",
+                                "args": ["--catalog", "ai-catalog.json"],
+                                "cwd": "."}}}
+
+The wrapper resolves its own interpreter; a literal "python3" here is a trap
+on Windows, where Python ships as python or py and never as python3.
 
 ponytail: no HTTP client, no SDK, no session state — search_catalog() and
 the inspect sidecar already are the implementation; this file is only the
@@ -21,7 +23,7 @@ wire adapter over them.
 
 Usage:
     python3 -m ard_kit.mcp_server --catalog ai-catalog.json
-    ard-mcp --catalog ai-catalog.json   # installed, no cwd to keep in sync
+    ard-mcp --catalog ai-catalog.json   # ard-mcp.cmd on Windows
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from ard_kit import __version__, trust
+from ard_kit.catalogize import guard_posix_paths
 from ard_kit.registry import (
     _page_token_decode,
     _page_token_encode,
@@ -134,6 +137,31 @@ def _result(payload: Any, is_error: bool = False) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": text}], "isError": is_error}
 
 
+def _catalog_hint(catalog_path: Path) -> str:
+    """Name the path actually looked at, plus the command that fixes it.
+
+    A relative --catalog resolves against whatever cwd the host forked us
+    from - on Windows that is the editor's directory, not the plugin's - so
+    a bare "catalog unreadable" sends the operator hunting through the wrong
+    tree. The WSL line covers the supported split setup (registry in Linux,
+    editor on Windows), where a POSIX path does not fail loudly: Windows
+    resolves it against the current drive and finds nothing there.
+    """
+    resolved = Path(catalog_path).absolute()
+    hint = (
+        f"looked for {resolved} from cwd {Path.cwd()}; build one with "
+        f"python -m ard_kit.catalogize --dir <dir> --output {resolved}"
+    )
+    if sys.platform == "win32" and str(catalog_path).startswith("/"):
+        hint += (
+            "; that is a WSL path - from Windows pass "
+            "\\\\wsl.localhost\\<distro>"
+            + str(catalog_path).replace("/", "\\")
+            + " (wsl -l -q lists distros)"
+        )
+    return hint
+
+
 def call_tool(
     name: str, arguments: dict[str, Any], catalog_path: Path
 ) -> dict[str, Any]:
@@ -181,7 +209,13 @@ def call_tool(
         try:
             catalog = load_catalog(catalog_path)
         except (OSError, json.JSONDecodeError) as exc:
-            return _result({"error": f"catalog unreadable: {exc}"}, True)
+            return _result(
+                {
+                    "error": f"catalog unreadable: {exc}",
+                    "hint": _catalog_hint(catalog_path),
+                },
+                True,
+            )
         total, hits, next_key = search_catalog(
             catalog, text, type_filter, page_size, after
         )
@@ -217,7 +251,14 @@ def call_tool(
         except (OSError, json.JSONDecodeError):
             # Sidecar is an ard-kit extension; without it inspect is absent,
             # not broken.
-            return _result({"error": "no inspect sidecar next to catalog"}, True)
+            return _result(
+                {
+                    "error": "no inspect sidecar next to catalog",
+                    "hint": "expected "
+                    f"{catalog_path.with_suffix('.inspect.json').absolute()}",
+                },
+                True,
+            )
         schema = schemas.get(identifier) if isinstance(schemas, dict) else None
         # Not `is None`: a sidecar value that is present but not an object (a
         # str/list from a hand-edited or corrupt .inspect.json) would reach
@@ -233,7 +274,13 @@ def call_tool(
         try:
             catalog = load_catalog(catalog_path)
         except (OSError, json.JSONDecodeError) as exc:
-            return _result({"error": f"catalog unreadable: {exc}"}, True)
+            return _result(
+                {
+                    "error": f"catalog unreadable: {exc}",
+                    "hint": _catalog_hint(catalog_path),
+                },
+                True,
+            )
         entries = catalog.get("entries") if isinstance(catalog, dict) else None
         for entry in entries if isinstance(entries, list) else []:
             if not isinstance(entry, dict):
@@ -272,6 +319,16 @@ def handle_request(
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "ard-kit", "version": __version__},
         }
+        if not catalog_path.exists():
+            # Fail loud, not fail empty: tools/list keeps advertising the three
+            # tools, because a host handed zero tools shows the operator
+            # nothing to debug and the model never learns the names.
+            # `instructions` is the one initialize field hosts surface, so the
+            # missing catalog is reported where it gets read instead of dying
+            # in a stderr line the host swallows.
+            result["instructions"] = (
+                "ARD catalog is missing: " + _catalog_hint(catalog_path)
+            )
     elif method == "tools/list":
         result = {"tools": TOOLS}
     elif method == "tools/call":
@@ -353,12 +410,17 @@ def main() -> int:
         help="Catalog file produced by catalogize.py (default: ./ai-catalog.json).",
     )
     args = parser.parse_args()
+    # stderr only, same as every other complaint here: stdout is the protocol
+    # channel, so a refused --catalog must not be written as a JSON line.
+    path_error = guard_posix_paths({"catalog": args.catalog})
+    if path_error:
+        print(f"ERROR: {path_error}", file=sys.stderr)
+        return 2
     catalog_path = Path(args.catalog)
     if not catalog_path.exists():
         # stderr only: stdout is the protocol channel and must stay JSON.
         print(
-            f"WARNING: catalog not found: {catalog_path} "
-            "(tools will error until catalogize.py runs)",
+            "WARNING: catalog not found - " + _catalog_hint(catalog_path),
             file=sys.stderr,
         )
     return serve(sys.stdin, sys.stdout, catalog_path)
