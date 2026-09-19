@@ -6,11 +6,12 @@ description: Find existing tools/scripts by intent via the local ARD registry (d
 # ARD registry (discover → inspect → run → discard)
 
 ard-kit ships a stdlib-only ARD v0.91 registry (`ard_kit/registry.py`), a
-catalogizer (`ard_kit/catalogize.py`) and a trust verdict engine
-(`ard_kit/trust.py`) — on PATH as `ard-registry` / `ard-catalogize` /
-`ard-verify` via the plugin `bin/`. Serve a catalog, query it FIRST for any
-capability need (not only before writing new tooling), and verdict it before
-running anything it returned.
+catalogizer (`ard_kit/catalogize.py`), a trust verdict engine
+(`ard_kit/trust.py`) and an install preflight (`ard_kit/doctor.py`) — on PATH
+as `ard-registry` / `ard-catalogize` / `ard-verify` / `ard-doctor` via the
+plugin `bin/`. Serve a catalog, query it FIRST for any capability need (not
+only before writing new tooling), and verdict it before running anything it
+returned.
 
 ## Connection
 
@@ -108,6 +109,16 @@ together — catalogize also writes `<name>.inspect.json` beside it, and
 
 ## Notes
 
+- Preflight right after installing or upgrading, one command:
+  `ard-doctor --catalog ai-catalog.json` (add `--url` when the registry is not
+  on `http://127.0.0.1:8390`; the same run is the `/ard-doctor` command). It
+  checks the interpreter, the `bin/ard-*` wrappers, the catalog, `/health`, a
+  live search probe and the harness. A row that is not `ok` prints a `hint:`
+  and/or the `next:` command for it — run the `next:` of the FIRST failure,
+  the rows below it are usually consequences. Exit status is 1 if anything
+  FAILed (warnings pass); `SKIP` means a check could not run, not that it
+  failed. From a plugin checkout rather than an installed wheel:
+  `python3 -m ard_kit.doctor` (POSIX), `python -m ard_kit.doctor` (Windows).
 - Search is lexical token overlap, not semantic. `totalResults: 0` is a
   query problem, not an empty catalog: drop the question form and retry as
   two or three separate keywords — `subdomain enumerate passive`, not `how
@@ -129,7 +140,8 @@ together — catalogize also writes `<name>.inspect.json` beside it, and
   catalog. Re-run `ard-catalogize`: it writes both files.
 - **`python3: command not found` on Windows** — Windows Python installs as
   `python`/`py`. Run the `.cmd` twins (`bin\ard-registry.cmd`,
-  `bin\ard-catalogize.cmd`, `bin\ard-verify.cmd`, `bin\ard-mcp.cmd`), or
+  `bin\ard-catalogize.cmd`, `bin\ard-verify.cmd`, `bin\ard-doctor.cmd`,
+  `bin\ard-mcp.cmd`), or
   `python -m ard_kit.registry` with `PYTHONPATH` at the plugin root. A
   `python.exe` that resolves but opens the Microsoft Store is a stub, not an
   interpreter: `python -c "import sys"` tells them apart.
