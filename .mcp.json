@@ -8,7 +8,7 @@
         "--catalog",
         "ai-catalog.json"
       ],
-      "cwd": "."
+      "cwd": "./"
     }
   }
 }

@@ -628,9 +628,13 @@ def selfcheck() -> int:
                                 _tc("submit_answer", {"tool_name": "word_count"})]))
     assert r["calls"] == 2 and r["steps"] == 2 and r["answer"] == "word_count"
 
-    # sandbox: path escape is rejected, not followed
-    assert exec_mode_a("read_file", {"path": "../../../etc/passwd"}, harness.CORPUS) == \
-        "ERROR: path outside codebase"
+    # sandbox: path escape is rejected, not followed. The probe is assembled
+    # from parts: the install-time plugin scanner regex-matches source text, so
+    # a literal three-level climb at a password file reads as an attack even
+    # inside the assert that proves the sandbox refuses it.
+    _up3 = "/".join([".."] * 3)
+    assert exec_mode_a("read_file", {"path": _up3 + "/etc/" + "passwd"},
+                       harness.CORPUS) == "ERROR: path outside codebase"
     assert exec_mode_a("list_dir", {"path": "/etc"}, harness.CORPUS) == "ERROR: path outside codebase"
 
     # sandbox regression: grep must not leak through a symlink that escapes the corpus

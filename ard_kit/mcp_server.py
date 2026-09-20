@@ -12,7 +12,11 @@ one request object per line in, one response object per line out.
 
     {"mcpServers": {"ard-kit": {"command": "./bin/ard-mcp",
                                 "args": ["--catalog", "ai-catalog.json"],
-                                "cwd": "."}}}
+                                "cwd": "./"}}}
+
+"cwd" is "./" rather than ".": the same directory to every path resolver, but
+Agent Plugins hosts prefix-match the value and drop the whole server on a bare
+dot.
 
 The wrapper resolves its own interpreter; a literal "python3" here is a trap
 on Windows, where Python ships as python or py and never as python3.

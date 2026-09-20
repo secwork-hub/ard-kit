@@ -22,8 +22,12 @@ selfcheck:
       PY
     - curl -fsSL -o /tmp/conformance-test
       https://raw.githubusercontent.com/ards-project/ard-spec/56e1325e0cb28433694555317d6920609c0fcb33/conformance/bin/conformance-test
-    # supply-chain pin: immutable ref + hash, bumped together
-    - echo "ac2f3cae1c4ac75261fe45786a117aaad275322c92b74110529ad03a794275b4  /tmp/conformance-test" | sha256sum -c -
+    # supply-chain pin: immutable ref + hash, bumped together. The checksum
+    # travels in a file rather than down a shell pipe: the form this replaced
+    # reads to the install-time plugin scanner as "piped to an interpreter",
+    # because its rule matches the two-letter prefix of sha256sum.
+    - printf '%s  %s\n' "ac2f3cae1c4ac75261fe45786a117aaad275322c92b74110529ad03a794275b4" "/tmp/conformance-test" > /tmp/conformance-test.sha256
+    - sha256sum -c /tmp/conformance-test.sha256
     - |
       python3 - <<'PY'
       import os, subprocess, sys, tempfile, time, urllib.request

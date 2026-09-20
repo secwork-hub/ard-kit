@@ -5,8 +5,8 @@ build/
 dist/
 *.egg-info/
 
-# Qoder plugin-host phantoms: it re-lands its own copies of these at the
-# repo root; they are Hermes plugin manifests and must stay untracked
-# (the tracked version carrier is .qoder-plugin/plugin.json).
-/mcp.json
-/plugin.json
+# Root plugin.json and mcp.json are TRACKED: Hermes portable discovery reads
+# exactly those two names (agent_plugins.py: root/plugin.json, root/mcp.json,
+# both "must be a regular in-root file"), while the Qoder plugin host reads
+# .qoder-plugin/plugin.json and .mcp.json. Both pairs ship, and selfcheck.py
+# pins them to one version with mcp.json byte-identical to .mcp.json.
