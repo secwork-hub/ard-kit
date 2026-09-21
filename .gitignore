@@ -4,6 +4,7 @@ ai-catalog.inspect.json
 build/
 dist/
 *.egg-info/
+.coverage
 
 # Root plugin.json and mcp.json are TRACKED: Hermes portable discovery reads
 # exactly those two names (agent_plugins.py: root/plugin.json, root/mcp.json,
