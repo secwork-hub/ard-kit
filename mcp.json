@@ -3,10 +3,10 @@
   "mcpServers": {
     "ard-kit": {
       "type": "stdio",
-      "command": "./bin/ard-mcp",
+      "command": "python",
       "args": [
-        "--catalog",
-        "ai-catalog.json"
+        "-m",
+        "ard_kit.mcp_server"
       ],
       "cwd": "./"
     }

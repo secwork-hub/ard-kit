@@ -10,14 +10,10 @@ answers 401 on every endpoint but `/health`, which reads as "broken" to a caller
 that never learned the gate is deliberate; and the harness that would have
 caught all of it only runs from a checkout.
 
-So one command walks the whole chain and, for every failure, prints the reason
-and the next command. Order follows the chain: interpreter -> wrappers ->
-catalog -> registry -> search -> harness. A check that cannot run because an
-earlier one failed says SKIP and names the earlier one, so one broken link is
-reported once rather than five times.
-
-Exit status is 0 when nothing FAILed (warnings and skips included) and 1 when
-something did: this is a gate, and a gate that always passes is decoration.
+Порядок проверки: интерпретатор -> обёртки -> каталог -> выбранный
+MCP/HTTP-транспорт -> search и inspect -> selfcheck пакета.
+Ошибка каталога блокирует discovery. WARN/SKIP не считаются успешными
+проверками. Exit 1 означает FAIL, exit 0 допускает явно названные WARN/SKIP.
 """
 
 from __future__ import annotations
@@ -30,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -76,6 +73,7 @@ class Check:
     detail: str
     hint: str = ""
     next: str = ""
+    identifier: str = ""
 
 
 def emit(text: str = "") -> None:
@@ -318,29 +316,33 @@ def check_catalog(raw: str) -> tuple[Check, str]:
             next=f"{py} -m ard_kit.catalogize --dir scripts --output {raw}",
         ), ""
     entries = catalog.get("entries") if isinstance(catalog, dict) else None
-    count = len(entries) if isinstance(entries, list) else 0
-    term = ""
-    if count:
-        first = entries[0].get("displayName") if isinstance(entries[0], dict) else None
-        term = first if isinstance(first, str) else ""
+    if not isinstance(entries, list):
+        return Check("catalog path", FAIL, "Expected a catalog object with an entries list"), ""
+    count = len(entries)
+    first = next((entry for entry in entries if isinstance(entry, dict)
+                  and isinstance(entry.get("displayName"), str) and entry["displayName"].strip()
+                  and isinstance(entry.get("identifier"), str) and entry["identifier"].strip()), {})
+    term = first.get("displayName", "")
     sidecar = path.with_suffix(".inspect.json")
     detail = f"{count} entries, specVersion {catalog.get('specVersion')}"
     if count == 0:
         return Check(
-            "catalog path", WARN, f"{detail} (empty)",
+            "catalog path", FAIL, f"{detail} (empty; discovery unverified)",
             hint="an empty catalog answers every query with zero results, which "
             "reads as 'discovery is broken' rather than 'nothing was scanned'",
             next=f"{py} -m ard_kit.catalogize --dir <where the scripts are> "
             f"--output {raw}",
         ), ""
+    if not first:
+        return Check("catalog path", FAIL, f"{detail}, no searchable identifier"), ""
     if not sidecar.is_file():
         return Check(
-            "catalog path", WARN, f"{detail}, no inspect sidecar",
+            "catalog path", FAIL, f"{detail}, no inspect sidecar",
             hint=f"{sidecar.name} is what /inspect answers from; without it the "
             "endpoint 501s and an agent gets no invoke schema",
             next=f"{py} -m ard_kit.catalogize --dir scripts --output {raw}",
         ), term
-    return Check("catalog path", OK, f"{detail} ({path.resolve()})"), term
+    return Check("catalog path", OK, f"{detail} ({path.resolve()})", identifier=first["identifier"]), term
 
 
 def check_health(url: str, catalog_raw: str) -> tuple[Check, dict[str, Any]]:
@@ -384,7 +386,8 @@ def check_health(url: str, catalog_raw: str) -> tuple[Check, dict[str, Any]]:
 
 
 def check_search(
-    url: str, token: str | None, health: dict[str, Any], query: str
+    url: str, token: str | None, health: dict[str, Any], query: str,
+    expected_identifier: str = "",
 ) -> Check:
     """One authenticated query: the step an agent actually performs."""
     if not health:
@@ -393,12 +396,13 @@ def check_search(
             next="fix 'registry /health' first",
         )
     query = query or PROBE_QUERY
-    status, body = http_json(
-        url.rstrip("/") + "/search",
-        method="POST",
-        body={"query": {"text": query}, "pageSize": 1},
-        token=token,
-    )
+    try:
+        status, body = http_json(
+            url.rstrip("/") + "/search", method="POST",
+            body={"query": {"text": query}, "pageSize": 100}, token=token,
+        )
+    except (OSError, ValueError) as exc:
+        return Check("search probe", FAIL, f"request failed: {exc}")
     if status == 401:
         return Check(
             "search probe",
@@ -423,14 +427,78 @@ def check_search(
             "every client that reads results[].identifier",
         )
     detail = f"{len(results)} returned, totalResults {total} for {query!r}"
-    if total == 0:
+    identifiers = {r["identifier"] for r in results if isinstance(r, dict)
+                   and isinstance(r.get("identifier"), str) and r["identifier"]}
+    if not identifiers or (expected_identifier and expected_identifier not in identifiers):
         return Check(
-            "search probe", WARN, detail,
+            "search probe", FAIL, detail + f"; expected {expected_identifier!r}",
             hint="the query is a name this catalog contains, so zero matches "
             "means the registry is serving a different or empty file",
             next="compare 'catalog path' and 'registry /health' above",
         )
     return Check("search probe", OK, detail)
+
+
+def mcp_config(catalog_raw: str) -> dict[str, Any]:
+    """Сформировать клиентский конфиг без записи в настройки хоста."""
+    return {"mcpServers": {"ard-kit": {
+        "command": sys.executable,
+        "args": ["-m", "ard_kit.mcp_server", "--catalog", str(Path(catalog_raw).expanduser().resolve())],
+        "cwd": str(Path(__file__).resolve().parent.parent),
+    }}}
+
+
+def valid_inspect(payload: dict[str, Any], identifier: str) -> bool:
+    return (payload.get("identifier") == identifier
+            and isinstance(payload.get("invoke"), str) and bool(payload["invoke"].strip())
+            and isinstance(payload.get("arguments"), list))
+
+
+def check_inspect(url: str, token: str | None, identifier: str) -> Check:
+    try:
+        status, body = http_json(url.rstrip("/") + "/inspect?" + urllib.parse.urlencode({"identifier": identifier}), token=token)
+    except (OSError, ValueError) as exc:
+        return Check("inspect probe", FAIL, f"request failed: {exc}")
+    if status != 200 or not valid_inspect(body, identifier):
+        return Check("inspect probe", FAIL, f"HTTP {status}: no usable inspect for {identifier}")
+    return Check("inspect probe", OK, identifier)
+
+
+def check_mcp(catalog_raw: str, query: str, identifier: str) -> Check:
+    """Проверить реальный stdio-процесс без запуска найденного инструмента."""
+    config = mcp_config(catalog_raw)["mcpServers"]["ard-kit"]
+    requests = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+            "name": "ard_search", "arguments": {"text": query, "pageSize": 100}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
+            "name": "ard_inspect", "arguments": {"identifier": identifier}}},
+    ]
+    try:
+        proc = subprocess.run(
+            [config["command"], *config["args"]], cwd=config["cwd"],
+            input="\n".join(json.dumps(r) for r in requests) + "\n",
+            capture_output=True, text=True, encoding="utf-8", timeout=15,
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        )
+        if proc.returncode:
+            return Check("MCP search + inspect", FAIL, f"stdio process exited {proc.returncode}")
+        replies = [json.loads(line) for line in proc.stdout.splitlines()]
+        if len(replies) != 4 or [r.get("id") for r in replies] != [1, 2, 3, 4]:
+            raise ValueError("Unexpected JSON-RPC replies")
+        init, tools, search, inspect = [r["result"] for r in replies]
+        if init["serverInfo"]["name"] != "ard-kit" or not {"ard_search", "ard_inspect"} <= {t["name"] for t in tools["tools"]}:
+            raise ValueError("MCP initialize/tools mismatch")
+        if search.get("isError") or inspect.get("isError"):
+            raise ValueError("MCP search or inspect returned a tool error")
+        found = json.loads(search["content"][0]["text"])
+        detail = json.loads(inspect["content"][0]["text"])
+        if identifier not in {r["identifier"] for r in found["results"]} or not valid_inspect(detail, identifier):
+            raise ValueError("Expected identifier or inspect schema missing")
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, subprocess.TimeoutExpired) as exc:
+        return Check("MCP search + inspect", FAIL, str(exc))
+    return Check("MCP search + inspect", OK, identifier)
 
 
 def check_selfcheck(timeout: float) -> Check:
@@ -497,7 +565,8 @@ def check_selfcheck(timeout: float) -> Check:
 
 
 def run_checks(
-    catalog_raw: str, url: str, token: str | None, timeout: float
+    catalog_raw: str, url: str, token: str | None, timeout: float,
+    transport: str = "http",
 ) -> list[Check]:
     """Every check in chain order, printed as it completes.
 
@@ -519,9 +588,19 @@ def run_checks(
     add(check_runnable())
     catalog_check, query = check_catalog(catalog_raw)
     add(catalog_check)
-    health_check, health = check_health(url, catalog_raw)
-    add(health_check)
-    add(check_search(url, token, health, query))
+    if catalog_check.status == FAIL:
+        add(Check("discovery", SKIP, "fix catalog path first"))
+    elif transport == "mcp":
+        add(check_mcp(catalog_raw, query, catalog_check.identifier))
+    else:
+        health_check, health = check_health(url, catalog_raw)
+        add(health_check)
+        searched = check_search(url, token, health, query, catalog_check.identifier)
+        add(searched)
+        if searched.status == OK:
+            add(check_inspect(url, token, catalog_check.identifier))
+        else:
+            add(Check("inspect probe", SKIP, "fix search probe first"))
     add(check_selfcheck(timeout))
     return checks
 
@@ -547,7 +626,10 @@ def verdict(checks: list[Check]) -> tuple[str, int]:
         )
         if part
     )
-    return f"all {total} checks passed" + (f" ({notes})" if notes else ""), 0
+    passed = total - warned - skipped
+    if notes:
+        return f"{passed} of {total} checks passed ({notes})", 0
+    return f"all {total} checks passed", 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -555,16 +637,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="ard-doctor",
         description="Preflight an ard-kit install: interpreter, wrappers, "
-        "catalog, registry, search, harness - each failure with its next command.",
+        "catalog, selected MCP/HTTP transport, search and inspect, harness.",
     )
     parser.add_argument(
         "--catalog",
-        default="ai-catalog.json",
-        help="Catalog the registry should be serving (default ai-catalog.json).",
+        default=os.environ.get("ARD_CATALOG", "ai-catalog.json"),
+        help="Каталог: $ARD_CATALOG или ai-catalog.json по умолчанию.",
     )
     parser.add_argument(
         "--url",
-        default=os.environ.get("ARD_REGISTRY_URL", DEFAULT_URL),
+        default=os.environ.get("ARD_REGISTRY_URL"),
         help=f"Registry base URL (default {DEFAULT_URL}, or $ARD_REGISTRY_URL).",
     )
     parser.add_argument(
@@ -573,7 +655,16 @@ def main(argv: list[str] | None = None) -> int:
         default=SELFCHECK_TIMEOUT,
         help=f"Seconds to give selfcheck.py (default {SELFCHECK_TIMEOUT:.0f}).",
     )
+    parser.add_argument("--transport", choices=("mcp", "http"), help="Default: MCP; --url or ARD_REGISTRY_URL selects HTTP.")
+    parser.add_argument("--print-mcp-config", action="store_true", help="Print an absolute-path MCP config for this catalog; do not change host settings.")
     args = parser.parse_args(argv)
+    if args.print_mcp_config:
+        checked, _ = check_catalog(args.catalog)
+        if checked.status == FAIL:
+            print(checked.detail, file=sys.stderr)
+            return 1
+        print(json.dumps(mcp_config(args.catalog), indent=2))
+        return 0
 
     emit(
         f"ard-kit doctor {__version__} "
@@ -584,7 +675,8 @@ def main(argv: list[str] | None = None) -> int:
         # Named, never printed: a preflight that leaks the bearer token into a
         # transcript or a CI log is worse than no preflight.
         emit(f"  ARD_REGISTRY_TOKEN set ({len(token)} chars)")
-    checks = run_checks(args.catalog, args.url, token, args.timeout)
+    transport = args.transport or ("http" if args.url else "mcp")
+    checks = run_checks(args.catalog, args.url or DEFAULT_URL, token, args.timeout, transport)
     line, status = verdict(checks)
     report(Check("verdict", FAIL if status else OK, line))
     return status

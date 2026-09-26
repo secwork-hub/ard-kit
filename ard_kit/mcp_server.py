@@ -10,16 +10,17 @@ as MCP tools.
 Wire format is the MCP stdio transport: newline-delimited JSON-RPC 2.0,
 one request object per line in, one response object per line out.
 
-    {"mcpServers": {"ard-kit": {"command": "./bin/ard-mcp",
-                                "args": ["--catalog", "ai-catalog.json"],
+    {"mcpServers": {"ard-kit": {"command": "python",
+                                "args": ["-m", "ard_kit.mcp_server"],
                                 "cwd": "./"}}}
 
 "cwd" is "./" rather than ".": the same directory to every path resolver, but
 Agent Plugins hosts prefix-match the value and drop the whole server on a bare
 dot.
 
-The wrapper resolves its own interpreter; a literal "python3" here is a trap
-on Windows, where Python ships as python or py and never as python3.
+Заводской запуск требует Python 3.10+ под именем python.
+Для другой установки ard-doctor --print-mcp-config печатает фактический
+интерпретатор и абсолютный каталог. ARD_CATALOG задаёт каталог плагина.
 
 ponytail: no HTTP client, no SDK, no session state — search_catalog() and
 the inspect sidecar already are the implementation; this file is only the
@@ -34,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, TextIO
@@ -410,8 +412,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--catalog",
-        default="ai-catalog.json",
-        help="Catalog file produced by catalogize.py (default: ./ai-catalog.json).",
+        default=os.environ.get("ARD_CATALOG", "ai-catalog.json"),
+        help="Каталог: $ARD_CATALOG или ./ai-catalog.json по умолчанию.",
     )
     args = parser.parse_args()
     # stderr only, same as every other complaint here: stdout is the protocol
@@ -420,7 +422,7 @@ def main() -> int:
     if path_error:
         print(f"ERROR: {path_error}", file=sys.stderr)
         return 2
-    catalog_path = Path(args.catalog)
+    catalog_path = Path(args.catalog).expanduser().resolve()
     if not catalog_path.exists():
         # stderr only: stdout is the protocol channel and must stay JSON.
         print(

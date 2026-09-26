@@ -71,18 +71,13 @@ def check_versions() -> str:
 
 
 def check_plugin_manifests() -> str:
-    """Root plugin.json + mcp.json ship, and ship host-neutral.
+    """Проверить переносимые манифесты Qoder и Hermes.
 
-    Hermes portable discovery reads exactly those two names (agent_plugins.py:
-    root/plugin.json and root/mcp.json, each of which "must be a regular
-    in-root file"), while the Qoder host reads .qoder-plugin/plugin.json and
-    .mcp.json. Both root files were gitignored for a release as plugin-host
-    phantoms -- and the phantom really did re-land, carrying this maintainer's
-    absolute WSL catalog path into a file that would have shipped to every
-    stranger installing the plugin. Hence the two invariants below: the
-    published mcp.json is byte-identical to the tracked .mcp.json (relative
-    --catalog, the only default that means something to an outsider), and
-    plugin.json carries the fields the loader requires.
+    Hermes читает корневые plugin.json и mcp.json, Qoder —
+    .qoder-plugin/plugin.json и .mcp.json. Корневые файлы должны входить
+    в пакет как обычные файлы, а оба MCP-конфига — совпадать побайтно.
+    Заводской launcher не содержит путей станции и не переопределяет
+    ARD_CATALOG аргументом --catalog. cwd остаётся относительным.
     """
     plugin_schema = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
     mcp_schema = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
@@ -107,7 +102,8 @@ def check_plugin_manifests() -> str:
     config = json.loads(published)
     assert config["$schema"] == mcp_schema, config["$schema"]
     entry = config["mcpServers"]["ard-kit"]
-    assert entry["type"] == "stdio" and entry["command"] == "./bin/ard-mcp", entry
+    assert entry["type"] == "stdio" and entry["command"] == "python", entry
+    assert entry["args"] == ["-m", "ard_kit.mcp_server"], entry
     # "./" and never ".": Hermes portable discovery prefix-matches cwd
     # (_resolve_scoped_path takes ./, ${PLUGIN_ROOT}, ${PLUGIN_DATA}) and drops
     # the entire MCP server on a bare "." -- with no error at install time, only
@@ -2818,11 +2814,119 @@ def check_end_to_end() -> str:
     )
 
 
+def check_onboarding() -> str:
+    """Проверить заводской запуск, привязку каталога и оба транспорта doctor."""
+    import os
+    import threading
+    from http.server import ThreadingHTTPServer
+    from ard_kit import doctor
+    from ard_kit.registry import make_handler
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ARD_")}
+    env.update(ARD_DOCTOR="1", PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
+
+    def run(args, *, cwd=HERE, input=None, extra_env=None):
+        return subprocess.run(
+            args, cwd=cwd, input=input, capture_output=True, text=True,
+            encoding="utf-8", timeout=30, env={**env, **(extra_env or {})},
+        )
+
+    with tempfile.TemporaryDirectory(prefix="ard onboarding ") as tmp:
+        project = Path(tmp) / "проект с пробелами"
+        scripts = project / "scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "hello.py").write_text(
+            '"""Print a greeting for the isolated onboarding example and exit. '
+            'This fixture never accesses the network or user files."""\n'
+            'print("hello newcomer")\n', encoding="utf-8",
+        )
+        catalog = project / "ai-catalog.json"
+        built = run([sys.executable, "-m", "ard_kit.catalogize", "--workspace", str(project),
+                     "--dir", "scripts", "--output", str(catalog), "--quiet"])
+        assert built.returncode == 0, built.stderr
+        pristine = catalog.read_text(encoding="utf-8")
+        sidecar = catalog.with_suffix(".inspect.json")
+        pristine_sidecar = sidecar.read_text(encoding="utf-8")
+        identifier = json.loads(pristine)["entries"][0]["identifier"]
+        wire = "\n".join(json.dumps(r) for r in [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+             "params": {"name": "ard_search", "arguments": {"text": "hello"}}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+             "params": {"name": "ard_inspect", "arguments": {"identifier": identifier}}},
+        ]) + "\n"
+        factory = json.loads((HERE / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]["ard-kit"]
+        spawned = run([factory["command"], *factory["args"]], cwd=HERE.resolve() / factory["cwd"],
+                      input=wire, extra_env={"ARD_CATALOG": str(catalog)})
+        assert spawned.returncode == 0, spawned.stderr
+        replies = [json.loads(line) for line in spawned.stdout.splitlines()]
+        assert len(replies) == 4 and all("result" in r for r in replies), replies
+        assert not replies[2]["result"]["isError"] and not replies[3]["result"]["isError"], replies
+        assert json.loads(replies[3]["result"]["content"][0]["text"])["identifier"] == identifier
+
+        cli = [sys.executable, "-m", "ard_kit.doctor", "--catalog", str(catalog)]
+        printed = run([*cli, "--print-mcp-config"])
+        assert printed.returncode == 0, printed.stdout + printed.stderr
+        config = json.loads(printed.stdout)["mcpServers"]["ard-kit"]
+        assert Path(config["command"]).is_absolute() and Path(config["cwd"]).is_absolute(), config
+        assert config["args"][-1] == str(catalog.resolve()), config
+        connected = run([config["command"], *config["args"]], cwd=config["cwd"], input=wire)
+        assert connected.returncode == 0, connected.stderr
+        assert not json.loads(connected.stdout.splitlines()[-1])["result"]["isError"]
+        mcp = run([*cli, "--transport", "mcp", "--url", "http://127.0.0.1:1"])
+        assert mcp.returncode == 0, mcp.stdout + mcp.stderr
+        assert "registry /health" not in mcp.stdout and "MCP search + inspect" in mcp.stdout
+        assert "all " not in mcp.stdout.splitlines()[-1], mcp.stdout
+        default = run(cli)
+        assert default.returncode == 0 and "MCP search + inspect" in default.stdout, default.stdout
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(catalog, "localhost", "", []))
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        url = f"http://127.0.0.1:{server.server_port}"
+        try:
+            live = run([*cli, "--transport", "http", "--url", url])
+            assert live.returncode == 0 and "inspect probe" in live.stdout, live.stdout + live.stderr
+            for bad_catalog, bad_sidecar in (
+                (json.dumps({"specVersion": "1.0", "entries": []}), pristine_sidecar),
+                (pristine, None), (pristine, "{}"), ("[]", pristine_sidecar),
+                ("null", pristine_sidecar), ("{", pristine_sidecar),
+            ):
+                catalog.write_text(bad_catalog, encoding="utf-8")
+                if bad_sidecar is None:
+                    sidecar.unlink()
+                else:
+                    sidecar.write_text(bad_sidecar, encoding="utf-8")
+                for mode in ("mcp", "http"):
+                    failed = run([*cli, "--transport", mode, "--url", url])
+                    assert failed.returncode == 1, (mode, bad_catalog, failed.stdout, failed.stderr)
+                    assert "Traceback" not in failed.stderr and "all " not in failed.stdout.splitlines()[-1]
+            catalog.write_text(pristine, encoding="utf-8")
+            sidecar.write_text(pristine_sidecar, encoding="utf-8")
+            real = doctor.http_json
+            try:
+                def empty_search(url, **kwargs):
+                    if url.endswith("/search"):
+                        return 200, {"results": [], "totalResults": 1}
+                    return real(url, **kwargs)
+                doctor.http_json = empty_search
+                assert doctor.check_search(url, None, {"status": "ok"}, "hello", identifier).status == doctor.FAIL
+            finally:
+                doctor.http_json = real
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
+            server.server_close()
+    return "native launcher, absolute catalog config, MCP-only, HTTP search/inspect, honest verdicts"
+
+
 # Stage name -> callable, in the order they ran when this was one main().
 # A stage may return a str (printed as its summary) or None.
 STAGES = (
     ("versions", check_versions),
     ("plugin-manifests", check_plugin_manifests),
+    ("onboarding", check_onboarding),
     ("shorten", check_shorten),
     ("keywords", check_keywords),
     ("trust", check_trust),

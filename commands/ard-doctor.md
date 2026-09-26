@@ -1,25 +1,24 @@
 ---
-description: Preflight this ard-kit install (interpreter, wrappers, catalog, registry, harness)
+description: Проверить каталог и выбранный MCP/HTTP-транспорт, включая search и inspect
 argument-hint: [catalog.json] [registry-url]
 ---
 
-Run the ard-kit preflight over `$ARGUMENTS` (first token = catalog file,
-default `ai-catalog.json`; optional second token = registry URL, default
-`$ARD_REGISTRY_URL` or `http://127.0.0.1:8390`):
+Проверьте каталог из `$ARGUMENTS`. Первый аргумент — путь к каталогу,
+по умолчанию `ARD_CATALOG` или `ai-catalog.json`. Второй — необязательный
+URL HTTP-реестра. Без URL проверяйте MCP:
 
-1. Run: `ard-doctor --catalog <file> --url <url>`. From a plugin checkout the
-   same thing is `python3 -m ard_kit.doctor` on POSIX and
-   `python -m ard_kit.doctor` on Windows (`bin\ard-doctor.cmd` in cmd.exe,
-   `bin/ard-doctor` in Git Bash); the report's own `interpreter` row names
-   whichever one this machine has.
-2. Read the report top to bottom. Every FAIL and WARN row carries a `hint:`
-   line and a `next:` command — run the `next:` of the FIRST failure, because
-   the rows below it are usually consequences of it.
-3. `SKIP` is not a failure. It means a check could not run: an earlier one
-   failed, or the harness does not ship inside an installed wheel. Report it as
-   a skip instead of trying to fix it.
-4. The exit status is the verdict: 0 = nothing failed (warnings allowed),
-   1 = at least one FAIL. Report it along with the failing rows verbatim.
+1. Выполните `ard-doctor --transport mcp --catalog <file>`.
+   Для явно выбранного HTTP используйте `--transport http --url <url>`.
+   Из клона запускайте `python3 -m ard_kit.doctor` на POSIX или
+   `python -m ard_kit.doctor` на Windows. Заключайте пути в кавычки по правилам оболочки.
+2. Прочитайте FAIL/WARN и объясните первую причину. Подсказка `next:` — рекомендация,
+   не разрешение менять настройки, запускать сервис или создавать каталог.
+3. Пустой каталог и сломанный `search → inspect` дают FAIL. Успех selfcheck
+   не подтверждает готовность пользовательского каталога. WARN/SKIP не называйте
+   выполненными проверками; отсутствие selfcheck в wheel — допустимый SKIP.
+4. Сообщите exit code и строки результата. Для привязки каталога команда
+   `ard-doctor --catalog <file> --print-mcp-config` печатает JSON с абсолютными
+   путями, не меняя настройки хоста.
 
-Run this right after installing or upgrading the plugin, and before blaming a
-registry for an empty search.
+Проверяйте подключение после установки или обновления и при пустом поиске.
+Проверка MCP не требует HTTP-сервера, порта или токена.

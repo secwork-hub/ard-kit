@@ -111,7 +111,7 @@ spec. The original registry server code was lost in a workspace cleanup;
 | `ard_kit/registry.py` | Minimal HTTP registry: serves the manifest and `POST /search` (token-overlap ranking, `pageToken` paging), `GET /agents` (deterministic listing), `POST /explore` (facet counts over the matched set), optional `--upstreams` federation fan-out — every peer row screened, a SUSPECT one dropped and named on stderr — `GET /inspect` over the sidecar, optional `--token` bearer auth. Stdlib only. |
 | `ard_kit/mcp_server.py` | MCP stdio front over the same catalog: `ard_search` (ranked summaries), `ard_inspect` (invoke command + CLI arguments) and `ard_verify` (trust verdict) as MCP tools, so an editor mounts a command instead of being handed a URL. Stdlib only. |
 | `ard_kit/trust.py` | The verdict engine and the `ard-verify` CLI: screens an entry for injection markers, invisible characters and padded fields, checks a `trustManifest.identity` against the domain its URN claims, verifies a detached Ed25519 JWS attestation against a JWKS, and reports VERIFIED / UNVERIFIED / SUSPECT / UNSUPPORTED. Stdlib only — JWS verification uses `cryptography` when it is importable and degrades to UNSUPPORTED when it is not. |
-| `ard_kit/doctor.py` | The install preflight and the `ard-doctor` CLI: seven checks in chain order — interpreter, wrappers on PATH, one wrapper actually runnable, catalog readable, registry `/health`, an authenticated search probe using a term taken from the catalog itself, the harness — each failure with a `hint` and a pasteable `next` command. Warnings pass, failures exit 1. Stdlib only. |
+| `ard_kit/doctor.py` | Команда `ard-doctor` проверяет интерпретатор, CLI-обёртки, каталог, поиск и inspect через выбранный транспорт MCP или HTTP, затем selfcheck. Для MCP HTTP-сервер не нужен. Пустой каталог и нерабочий inspect дают exit 1; WARN/SKIP не входят в число успешных проверок. `--print-mcp-config` печатает конфиг подключения с абсолютными путями. Только stdlib. |
 | `selfcheck.py` | End-to-end pipeline check over a temp workspace: catalogize, ranking, schema conformance, the invoke sidecar, bearer auth, the MCP front, two-registry federation, trust verdicts and the federation screen, and declared entry points. New extraction contracts are pre-registered here as expected failures before the code that satisfies them exists. |
 | `systemd/ard-registry.service` | Unit template for running the registry as a user service. |
 
@@ -120,8 +120,8 @@ No dependencies beyond Python 3.10+ stdlib.
 ## Install
 
 ```bash
-pipx install agentic-ard-kit  # isolated venv, five commands on PATH
-pipx install .         # same, from a checkout
+pipx install agentic-ard-kit
+# Альтернатива из корня клона: pipx install .
 ```
 
 This installs `ard-catalogize`, `ard-registry`, `ard-mcp`, `ard-verify` and
@@ -130,12 +130,49 @@ This installs `ard-catalogize`, `ard-registry`, `ard-mcp`, `ard-verify` and
 `python3 -m ard_kit.trust` and `python3 -m ard_kit.doctor`. Running straight
 from a clone stays supported and needs no install at all.
 
-Preflight the result rather than guessing at it: `ard-doctor` (from a clone,
-`python3 -m ard_kit.doctor`) walks interpreter → wrappers → catalog →
-registry `/health` → a live search probe → the harness, and every failure
-prints the command that fixes it. The exit status is the verdict — 0 means
-the install works, 1 means a row above says why. On Windows read
-[Windows](#windows) first: the interpreter there is not called `python3`.
+После установки через pipx используйте команды `ard-*`, как в Quickstart ниже.
+Системный `python3 -m ard_kit...` не видит пакет из изолированного окружения pipx.
+Модульная форма работает из клона или Python-окружения, куда установлен пакет.
+Если `ard-catalogize --help` даёт `command not found`, выполните
+`pipx ensurepath` и откройте новый терминал.
+
+Проверьте подключение командой `ard-doctor --transport mcp --catalog <файл>`.
+Doctor запускает stdio-процесс и проверяет `initialize`, `tools/list`, поиск
+известного URN и его `inspect`. HTTP-сервер для этого не нужен.
+Для HTTP используйте `--transport http --url <адрес>`: проверяются `/health`,
+`/search` и `/inspect`. Один успешный транспорт не подтверждает другой.
+
+Без `--transport` doctor выбирает MCP. Явный `--url` или `ARD_REGISTRY_URL`
+сохраняет прежний HTTP-режим. Пустой каталог, отсутствие ожидаемого URN и
+нерабочий `inspect` дают exit 1. WARN/SKIP считаются отдельно от успешных
+проверок; selfcheck проверяет код пакета, а не весь пользовательский каталог.
+
+## Офлайн-демо: от задачи до проверенного результата
+
+Пример [examples/agent_loop.py](examples/agent_loop.py) создаёт временные CSV,
+JSON и текстовые файлы. По запросу «uppercase a column in a csv» он находит
+инструмент, читает схему вызова, выполняет его и проверяет выходной CSV.
+Имена становятся `ALICE` и `BOB`, роли `admin` и `user` остаются прежними.
+
+Запуск из корня клона на Linux/macOS с Python 3.10+:
+
+```bash
+python3 examples/agent_loop.py
+```
+
+Пример использует код этого клона, а не пакет из pipx. Он также проверяет JSON,
+подсчёт слов и ответ `unavailable` для отсутствующего инструмента. Ожидаются
+четыре строки `[OK ]`, затем:
+
+```text
+OK: discover -> inspect -> authorized call -> verified result
+```
+
+Ошибка проверки даёт ненулевой exit code. Временные файлы удаляются при выходе.
+Сервер, API-ключи и модель не нужны. Это детерминированный пример механики,
+не оценка качества LLM. Allowlist проверяет лишь имена интерпретаторов.
+Используйте пример только со встроенными тестовыми скриптами: это не sandbox
+для недоверенного каталога.
 
 ## Qoder plugin
 
@@ -150,19 +187,64 @@ the same code plus an agent-facing wrapper:
 | `/ard-doctor` | Slash command: preflight the install, report the first failure with its fix. |
 | `bin/ard-registry`, `bin/ard-catalogize`, `bin/ard-mcp`, `bin/ard-verify`, `bin/ard-doctor` | Entry points added to PATH (stdlib-only, no install step). Each has a `.cmd` twin of the same name, because Windows cannot exec a `#!/bin/sh` script. |
 
+Заводской MCP launcher вызывает `python -m ard_kit.mcp_server` из корня
+плагина. Требуется **Python 3.10+ под именем `python` в PATH хоста**.
+Он не запускает POSIX shell-скрипт на Windows. Если доступен только `python3`
+или `py`, используйте конфиг с фактическим интерпретатором, описанный ниже.
+Платформенные override-поля переносимый MCP-манифест не поддерживает.
+
+Установка плагина не выбирает ваш проект и не создаёт его каталог.
+Задайте абсолютный путь через `ARD_CATALOG` в окружении MCP-процесса.
+При отсутствии переменной сохраняется прежний `ai-catalog.json` относительно
+cwd. Явный `--catalog` имеет приоритет над переменной.
+
+### Первый инструмент через MCP
+
+После pipx выполните три шага: выберите проект, создайте каталог, получите
+конфиг подключения. Для Linux/macOS:
+
 ```bash
-qoder plugins install ./ard-kit   # then /plugins reload
-qoder plugins validate ./ard-kit  # manifest + component check
+PROJECT="/path/to/my project"
+ard-catalogize --workspace "$PROJECT" --dir scripts --output "$PROJECT/ai-catalog.json"
+ard-doctor --transport mcp --catalog "$PROJECT/ai-catalog.json"
+ard-doctor --catalog "$PROJECT/ai-catalog.json" --print-mcp-config
 ```
+
+Та же последовательность в PowerShell:
+
+```powershell
+$Project = "D:/my project"
+ard-catalogize --workspace "$Project" --dir scripts --output "$Project/ai-catalog.json"
+ard-doctor --transport mcp --catalog "$Project/ai-catalog.json"
+ard-doctor --catalog "$Project/ai-catalog.json" --print-mcp-config
+```
+
+Последняя команда печатает JSON с абсолютными `command`, `cwd` и `--catalog`.
+Добавьте эту запись в настройки MCP **вашего проекта**, сохранив другие
+серверы. Команда ничего не записывает и не меняет установленный кэш плагина.
+Она использует Python того окружения, где работает doctor, включая pipx.
+После подключения запросите `ard_search`, затем передайте возвращённый
+`identifier` в `ard_inspect`. Не копируйте предполагаемый URN из примера.
+
+Для запуска из исходников сначала получите клон:
+
+```bash
+git clone https://gitlab.com/ameobius-ai/ard-kit
+```
+
+Из корня клона замените `ard-*` на соответствующую команду `python3 -m
+ard_kit.<module>`; на Windows используйте `python -m`. Если своих скриптов
+нет, выберите комплектный `bench/portable/corpus` как проект: в нём есть
+безопасные тестовые `scripts/`. Это локальный пример, не каталог станции.
 
 ## Quickstart
 
 ```bash
 # 1. Catalog your scripts and agent skills (default scan dir: ./scripts)
-python3 -m ard_kit.catalogize --dir scripts --dir .agents/skills --host myhost.example.com
+ard-catalogize --dir scripts --dir .agents/skills --host myhost.example.com
 
 # 2. Serve it
-python3 -m ard_kit.registry --catalog ai-catalog.json --port 8390
+ard-registry --catalog ai-catalog.json --port 8390
 
 # 3. Search (the ARD registry API shape)
 curl -s http://127.0.0.1:8390/search \
@@ -181,8 +263,15 @@ curl -s 'http://127.0.0.1:8390/inspect?identifier=urn:air:myhost.example.com:scr
 curl -s http://127.0.0.1:8390/.well-known/ard.json
 
 # 7. Verdict its trust (exit 1 if anything came back SUSPECT or UNSUPPORTED)
-python3 -m ard_kit.trust --catalog ai-catalog.json --quiet
+ard-verify --catalog ai-catalog.json --quiet
 ```
+
+Quickstart использует ваши файлы в `scripts/` и `.agents/skills/`.
+`scan_subdomains` — пример: для `/inspect` берите `identifier` из своего ответа
+`/search`. Сервер занимает терминал; шаги 3–7 выполняйте во втором.
+После проверки остановите свой сервер через `Ctrl+C`. Для диагностики
+HTTP-подключения при работающем сервере:
+`ard-doctor --transport http --catalog ai-catalog.json --url http://127.0.0.1:8390`.
 
 The discover → inspect → run flow mirrors commercial directories like
 monid.ai, minus the marketplace: `POST /search` finds the capability,
@@ -321,7 +410,7 @@ onboarding report reproduced on a clean Windows install.
   Windows equivalents — Task Scheduler XML, NSSM, and the plain foreground
   console — are in [`docs/windows-service.md`](docs/windows-service.md).
 
-Then preflight it: `python -m ard_kit.doctor --catalog <windows-visible path>`.
+Проверка из клона: `python -m ard_kit.doctor --transport mcp --catalog <windows-visible path>`.
 
 ## MCP front
 
@@ -345,10 +434,12 @@ is also served over stdio — no server to start, no port, no token:
 Installed through pipx, the same front is `"command": "ard-mcp"` with no
 path to keep in sync.
 
-Mounted as a plugin (Hermes reads `mcp.json` from the plugin root), `command`
-must be a bare executable or `./`-relative: `${PLUGIN_ROOT}` expands in
-`args`/`cwd`/`env`, never in `command`. The form that resolves from the plugin
-root is `./bin/ard-mcp`.
+В переносимом плагине `command` — имя исполняемого файла или путь с `./`.
+`${PLUGIN_ROOT}` раскрывается в `args`/`cwd`/`env`, но не в `command`.
+Заводской конфиг использует `python -m ard_kit.mcp_server` и `cwd: "./"`.
+Задайте абсолютный `ARD_CATALOG` в окружении MCP-процесса. Для другого
+интерпретатора используйте `ard-doctor --print-mcp-config --catalog <file>`:
+он печатает обычный клиентский конфиг с абсолютными путями.
 
 **Cross-platform.** The Python is stdlib-only and runs on Linux, macOS and
 Windows unchanged — only the launch form is platform-flavoured. `python3` is
