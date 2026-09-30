@@ -1,6 +1,24 @@
 # The public README says the official conformance CLI (ards-project/ard-spec)
 # runs on every push — this file is what makes that true. Stdlib only,
 # no runner beyond gitlab.com shared runners.
+
+# The free-tier compute quota is shared across the whole user namespace
+# (~400 job minutes/month, measured by scripts/ops/gitlab_quota_probe.py).
+# Without these rules every branch push and every detached merge-request
+# pipeline spent minutes on a job that only has to pass on the default branch
+# and on tags; ard-kit alone cost 87.4 minutes in 2026-09, second worst in the
+# namespace. Same block as captcha-hub / anti-slop-kit / producers.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_TAG
+
+# A superseded pipeline is worthless but still bills: let a newer commit
+# cancel the selfcheck that is already running.
+default:
+  interruptible: true
+
 stages: [check]
 
 selfcheck:
