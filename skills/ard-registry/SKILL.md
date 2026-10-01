@@ -7,11 +7,12 @@ description: Find existing tools/scripts by intent via the local ARD registry (d
 
 ard-kit ships a stdlib-only ARD v0.91 registry (`ard_kit/registry.py`), a
 catalogizer (`ard_kit/catalogize.py`), a trust verdict engine
-(`ard_kit/trust.py`) and an install preflight (`ard_kit/doctor.py`) — on PATH
-as `ard-registry` / `ard-catalogize` / `ard-verify` / `ard-doctor` via the
+(`ard_kit/trust.py`), an install preflight (`ard_kit/doctor.py`) and a
+prompt-ranked nudge (`ard_kit/recommend.py`) — on PATH as `ard-registry` /
+`ard-catalogize` / `ard-verify` / `ard-doctor` / `ard-recommend` via the
 plugin `bin/`. Serve a catalog, query it FIRST for any capability need (not
 only before writing new tooling), and verdict it before running anything it
-returned.
+returned. The nudge needs no server — see "Nudge lane" below.
 
 ## Connection
 
@@ -107,6 +108,25 @@ fall back to; a deployment names its catalog after itself. Keep the pair
 together — catalogize also writes `<name>.inspect.json` beside it, and
 `/inspect` answers 501 without that sidecar.
 
+## Nudge lane — ranked before the model sees the turn
+
+A third way to serve the same catalog needs no server and no tool call:
+`ard-recommend` scores the catalog against the message about to be sent and
+prints a short load-list, reusing the ranking `/search` uses. Mount it per
+harness — Qoder: a `UserPromptSubmit` hook running `bin/ard-recommend --hook
+qoder --catalog <absolute path>` (JSON in on stdin, `hookSpecificOutput` out,
+silence is exactly `{}`); Hermes: symlink `hermes-plugin/` into
+`.hermes/plugins/`, `hermes plugins enable ard-recommend`, catalog path from
+`ARD_CATALOG`. It never raises and exits 0 with a missing catalog, so a broken
+mount costs one empty line, not the turn. Check a mount by hand:
+
+```bash
+ard-recommend --prompt "solve the turnstile captcha" --catalog ai-catalog.json
+```
+
+Cost is prompt tokens on every matched turn, which is why it ranks only the
+current message, dedupes per session and stays silent below the score floor.
+
 ## Notes
 
 - Preflight right after installing or upgrading, one command:
@@ -141,7 +161,7 @@ together — catalogize also writes `<name>.inspect.json` beside it, and
 - **`python3: command not found` on Windows** — Windows Python installs as
   `python`/`py`. Run the `.cmd` twins (`bin\ard-registry.cmd`,
   `bin\ard-catalogize.cmd`, `bin\ard-verify.cmd`, `bin\ard-doctor.cmd`,
-  `bin\ard-mcp.cmd`), or
+  `bin\ard-mcp.cmd`, `bin\ard-recommend.cmd`), or
   `python -m ard_kit.registry` with `PYTHONPATH` at the plugin root. A
   `python.exe` that resolves but opens the Microsoft Store is a stub, not an
   interpreter: `python -c "import sys"` tells them apart.
