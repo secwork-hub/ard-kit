@@ -36,6 +36,10 @@ from typing import Any
 # ARD entry type for local CLI tools (media type is free-form per the spec;
 # registries route consumers by it)
 ENTRY_TYPE = "application/vnd.ard-kit.script+json"
+# The other two row kinds, named here because consumers filter on them: a type
+# string that drifts between the writer and a reader silently returns no rows.
+SKILL_ENTRY_TYPE = 'text/markdown; profile="urn:air:agent-skills"'
+MCP_ENTRY_TYPE = "application/mcp-server-card+json"
 
 # Slug segments end up inside URLs clients build naively (?identifier=<urn>),
 # so keep them in a URL-safe set instead of %-escaping (which parse_qs would
@@ -855,7 +859,7 @@ def _catalog_mcp_file(
             "identifier": identifier,
             "displayName": name,
             "description": desc,
-            "type": "application/mcp-server-card+json",
+            "type": MCP_ENTRY_TYPE,
             "url": server_url or f"file://{filepath}",
             "tags": list(dict.fromkeys(
                 ["mcp", *(t.lower() for t in extra),
@@ -1021,7 +1025,7 @@ def catalog_directory(
             "identifier": identifier,
             "displayName": name,
             "description": desc,
-            "type": 'text/markdown; profile="urn:air:agent-skills"',
+            "type": SKILL_ENTRY_TYPE,
             "url": f"file://{filepath}",
             "tags": keywords[:10],
             "aliases": aliases,

@@ -984,6 +984,156 @@ def check_unicode_tokens() -> None:
     assert total == 0 and hits == [], (total, hits)
 
 
+def check_recommend() -> str:
+    """The per-turn shortlist must recall on exactly the fields it scores on.
+
+    recommend.py first widened its match text to metadata.docstring/keywords, on
+    the reasonable theory that catalogize shortens `description` and hides the
+    operator's words. Measured on a 1704-row catalog it inverted the ranking: a
+    card whose blurb opens "Использовать, когда нужно решить" matched the service
+    words of an unrelated prompt, took two of three nudge slots, and scored 0.0
+    on the weighed fields while doing it - a confident nudge toward rows the
+    product's own scorer called irrelevant. Recall is now score_entry's field
+    list and the evidence gate is score > 0.
+
+    Ceiling (locked by the asserts below): matching stays a literal token
+    intersection over the five weighed card fields. A prompt sharing no token
+    with any card gets silence rather than a best-effort guess, and a token most
+    of the catalog carries is dropped by the rarity filter - except when the
+    prompt is made only of those, which falls back to them instead of going mute.
+    """
+    sys.path.insert(0, str(HERE))
+    from ard_kit import recommend as rec
+    from ard_kit.catalogize import SKILL_ENTRY_TYPE
+    from ard_kit.registry import _tokens, score_entry
+
+    def card(name: str, description: str) -> dict:
+        return {
+            "identifier": f"urn:ard:test:{name}",
+            "type": SKILL_ENTRY_TYPE,
+            "displayName": name,
+            "description": description,
+            "url": f"file:///skills/{name}/SKILL.md",
+            # Both of these are deliberately absent from the match text: they
+            # are the fields that produced the false top-3 described above.
+            "metadata": {
+                "path": f"skills/{name}/SKILL.md",
+                "docstring": "Использовать, когда нужно решить, какой инструмент подходит",
+                "keywords": ["нужно", "решить"],
+            },
+        }
+
+    catalog = {
+        "entries": [
+            card("turnstile-solver", "solve a cloudflare turnstile captcha headlessly"),
+            card("bucket-hunt", "find exposed s3 buckets across an org"),
+            card("podcast-outline", "generate a podcast episode outline"),
+        ]
+    }
+
+    # Field drift, in both directions: anything registry weighs, recommend must
+    # recall, and anything it does not weigh must stay out of the match text.
+    weighed = ("displayName", "description", "aliases", "tags", "representativeQueries")
+    for field in weighed:
+        probe = card("probe", "unrelated text")
+        probe[field] = ["zzqqtoken"] if field in ("aliases", "tags") else "zzqqtoken"
+        assert score_entry(probe, {"zzqqtoken"}) > 0, field
+        assert "zzqqtoken" in _tokens(rec._match_text(probe)), field
+    for field in ("identifier", "url", "version"):
+        probe = card("probe", "unrelated text")
+        probe[field] = "zzqqtoken"
+        assert score_entry(probe, {"zzqqtoken"}) == 0, field
+        assert "zzqqtoken" not in _tokens(rec._match_text(probe)), field
+    probe = card("probe", "unrelated text")
+    probe["metadata"] = {"docstring": "zzqqtoken", "keywords": ["zzqqtoken"]}
+    assert score_entry(probe, {"zzqqtoken"}) == 0
+    assert "zzqqtoken" not in _tokens(rec._match_text(probe))
+
+    prompt = "please solve the cloudflare turnstile captcha"
+    hits = rec.rank_prompt(catalog, prompt)
+    assert hits and hits[0]["name"] == "turnstile-solver", hits
+    assert all(hit["score"] > 0 for hit in hits), hits
+    assert hits[0]["path"] == "skills/turnstile-solver/SKILL.md", hits[0]
+    # The measured defect: the card carrying only the blurb's service words is
+    # not in the shortlist at all, however many of them the prompt shares.
+    assert "podcast-outline" not in [hit["name"] for hit in hits], hits
+    # Silence, not a best-effort guess, when no card shares a token.
+    assert rec.rank_prompt(catalog, "вычисли определитель матрицы") == []
+    assert "skill_view(name)" in rec.render(hits, "hermes")
+    assert "Read each one before you run it" in rec.render(hits, "cli")
+
+    with tempfile.TemporaryDirectory() as td:
+        import os  # local, like the other stages that touch the environment
+
+        catalog_file = Path(td) / "ai-catalog.json"
+        catalog_file.write_text(json.dumps(catalog), encoding="utf-8")
+        state = Path(td) / "state"
+        # main()/qoder_hook() take no state_dir: they resolve it from this env var,
+        # so the hook and CLI paths below are exercised against the same state.
+        os.environ["ARD_RECOMMEND_STATE"] = str(state)
+        try:
+            assert rec.recommend("привет", catalog_file, "s1", state_dir=state) == ""
+            first = rec.recommend(prompt, catalog_file, "s1", "qoder", state_dir=state)
+            assert "turnstile-solver" in first and "the Skill tool" in first, first
+            # One nudge per session, a fresh session gets its own, --no-dedupe repeats.
+            assert rec.recommend(prompt, catalog_file, "s1", "qoder", state_dir=state) == ""
+            assert rec.recommend(prompt, catalog_file, "s2", "qoder", state_dir=state) != ""
+            assert (
+                rec.recommend(
+                    prompt, catalog_file, "s1", "qoder", dedupe=False, state_dir=state
+                )
+                != ""
+            )
+            # A missing catalog costs the nudge, never the turn.
+            assert rec.recommend(prompt, Path(td) / "nope.json", "s3", state_dir=state) == ""
+
+            # The hook speaks Qoder's strict stdout schema; silence is exactly {}.
+            def hook(payload: dict) -> dict:
+                stdin, stdout = sys.stdin, io.StringIO()
+                sys.stdin = io.StringIO(json.dumps(payload))
+                try:
+                    with contextlib.redirect_stdout(stdout):
+                        assert rec.qoder_hook(catalog_file) == 0
+                finally:
+                    sys.stdin = stdin
+                return json.loads(stdout.getvalue())
+
+            out = hook({"prompt": prompt, "session_id": "hook1"})
+            specific = out["hookSpecificOutput"]
+            assert specific["hookEventName"] == "UserPromptSubmit", specific
+            assert "turnstile-solver" in specific["additionalContext"], specific
+            assert hook({"prompt": prompt, "session_id": "hook1"}) == {}
+            assert hook({"prompt": "привет", "session_id": "hook2"}) == {}
+            assert rec.qoder_hook.__doc__ and "strict schema" in rec.qoder_hook.__doc__
+
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                assert (
+                    rec.main(
+                        [
+                            "--catalog", str(catalog_file),
+                            "--prompt", prompt,
+                            "--session", "cli1",
+                            "--no-dedupe",
+                        ]
+                    )
+                    == 0
+                )
+            assert "turnstile-solver" in out.getvalue(), out.getvalue()
+            # The CLI is honest with the operator where the hook must stay mute.
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(
+                io.StringIO()
+            ):
+                assert rec.main(["--catalog", str(Path(td) / "nope.json"), "--prompt", prompt]) == 2
+        finally:
+            os.environ.pop("ARD_RECOMMEND_STATE", None)
+
+    # A session id is harness-supplied text: it must not escape the state dir.
+    escaped = rec._state_path(state, "qoder", "../../../etc/passwd")
+    assert escaped.parent == state, escaped
+    return "recall == the weighed fields, score>0 gate, session dedupe, {} on hook silence, exit 2 on CLI"
+
+
 def check_end_to_end() -> str:
     """The long inline leg: catalogize a temp tree, then drive every lane.
 
@@ -2932,6 +3082,7 @@ STAGES = (
     ("trust", check_trust),
     ("robust-catalog", check_robust_catalog),
     ("unicode-tokens", check_unicode_tokens),
+    ("recommend", check_recommend),
     ("end-to-end", check_end_to_end),
 )
 

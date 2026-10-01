@@ -43,6 +43,7 @@ COMMANDS = (
     "ard-mcp",
     "ard-verify",
     "ard-doctor",
+    "ard-recommend",
 )
 INTERPRETERS = ("python3", "python", "py")
 # Fallback probe phrase, used only when the catalog yields no term of its own.

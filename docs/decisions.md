@@ -737,6 +737,19 @@ expected.
   surfaces as `catalog unreadable` on the next call rather than at startup,
   which is the right place for it, since the file belongs to whatever
   regenerates it and not to the server serving it.
+- The nudge lane (`ard_kit/recommend.py`, with adapters for the Qoder
+  `UserPromptSubmit` hook and the Hermes `pre_llm_call` plugin) spends prompt
+  tokens on every matched turn, so it ranks only the message about to be sent
+  and not the conversation, and it dedupes per session: a resource is named
+  once. It scores through `registry.score_entry` instead of a scorer of its
+  own, which buys agreement with `/search` at the price of inheriting its
+  blindness - on a broad prompt the top hit is right and ranks two and three
+  are noise. Silence is a value here: `{}` for the hook, `None` for the plugin,
+  exit 0 on a catalog that does not parse, so a turn with nothing to suggest
+  stays byte-identical and a broken catalog costs a suggestion rather than the
+  turn. Runtime is capped by a `SIGALRM` budget (`HOOK_BUDGET_S`, 2.0 s) on
+  POSIX; Windows has no in-process cap and leans on the harness's own hook
+  timeout.
 
 ## Not doing
 
@@ -763,3 +776,23 @@ path is a second thing the preflight would have to explain; `--catalog` with its
 `ai-catalog.json` default is the only one), and a `--no-selfcheck` flag (the two
 legitimate reasons not to run the harness - no file, already inside one - are
 already `SKIP`, and a flag would add a third reason that is just impatience).
+
+Also out of the nudge: a model call per turn. The mechanics are adapted from
+aidvizhhub/opencode-skill-enforcer (MIT), which asks a model to rank the
+harness's own resources against the prompt; here the ranking is the catalog's
+existing lexical scorer, so the lane costs microseconds instead of a round trip
+and stays deterministic. Also out: injecting a resource's document, or a
+paragraph of it - the lane names what to load and loading stays the agent's
+call; a counter or telemetry of how often a suggestion was acted on; and
+semantic recall, because embeddings would fix ranks two and three and belong in
+the registry scorer, where `/search` would get them too, rather than in a second
+scorer here.
+
+`ARD_CATALOG` is read by `recommend` even though the doctor refuses it, and the
+split is deliberate rather than a drift. A preflight is run by a human or an
+agent that can be told the path, so an env var there would be a second source of
+truth to explain. The nudge has a surface with no argument channel at all - a
+Hermes plugin registers a hook and never sees a command line - and env is the
+only way to hand it a catalog. Precedence keeps one truth: an explicit
+`--catalog` wins over the variable, which wins over the `ai-catalog.json`
+default.

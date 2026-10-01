@@ -112,6 +112,8 @@ spec. The original registry server code was lost in a workspace cleanup;
 | `ard_kit/mcp_server.py` | MCP stdio front over the same catalog: `ard_search` (ranked summaries), `ard_inspect` (invoke command + CLI arguments) and `ard_verify` (trust verdict) as MCP tools, so an editor mounts a command instead of being handed a URL. Stdlib only. |
 | `ard_kit/trust.py` | The verdict engine and the `ard-verify` CLI: screens an entry for injection markers, invisible characters and padded fields, checks a `trustManifest.identity` against the domain its URN claims, verifies a detached Ed25519 JWS attestation against a JWKS, and reports VERIFIED / UNVERIFIED / SUSPECT / UNSUPPORTED. Stdlib only — JWS verification uses `cryptography` when it is importable and degrades to UNSUPPORTED when it is not. |
 | `ard_kit/doctor.py` | Команда `ard-doctor` проверяет интерпретатор, CLI-обёртки, каталог, поиск и inspect через выбранный транспорт MCP или HTTP, затем selfcheck. Для MCP HTTP-сервер не нужен. Пустой каталог и нерабочий inspect дают exit 1; WARN/SKIP не входят в число успешных проверок. `--print-mcp-config` печатает конфиг подключения с абсолютными путями. Только stdlib. |
+| `ard_kit/recommend.py` | The prompt-ranked nudge: `ard-recommend` scores the catalog against the message about to be sent and prints a short load-list, reusing `registry.score_entry` so ranking matches `/search` instead of drifting from it. Dedupes per session — one resource is suggested once. `--hook qoder` speaks the UserPromptSubmit protocol instead: stdin JSON in, `hookSpecificOutput` out, silence is exactly `{}`. Never raises, exits 0 even when the catalog is missing, and caps its own runtime. Stdlib only. |
+| `hermes-plugin/` | Directory plugin for Hermes: a `pre_llm_call` hook over the same `recommend()` core, installed by symlinking the folder into `.hermes/plugins/`. Returns `{"context": ...}` or `None`, so a turn with nothing to suggest stays byte-identical. No `version:` in the manifest on purpose — `ard_kit/__init__.py` is the single version source. |
 | `selfcheck.py` | End-to-end pipeline check over a temp workspace: catalogize, ranking, schema conformance, the invoke sidecar, bearer auth, the MCP front, two-registry federation, trust verdicts and the federation screen, and declared entry points. New extraction contracts are pre-registered here as expected failures before the code that satisfies them exists. |
 | `systemd/ard-registry.service` | Unit template for running the registry as a user service. |
 
@@ -124,10 +126,11 @@ pipx install agentic-ard-kit
 # Альтернатива из корня клона: pipx install .
 ```
 
-This installs `ard-catalogize`, `ard-registry`, `ard-mcp`, `ard-verify` and
-`ard-doctor` — the same entry points as `python3 -m ard_kit.catalogize`,
-`python3 -m ard_kit.registry`, `python3 -m ard_kit.mcp_server`,
-`python3 -m ard_kit.trust` and `python3 -m ard_kit.doctor`. Running straight
+This installs `ard-catalogize`, `ard-registry`, `ard-mcp`, `ard-verify`,
+`ard-doctor` and `ard-recommend` — the same entry points as
+`python3 -m ard_kit.catalogize`, `python3 -m ard_kit.registry`,
+`python3 -m ard_kit.mcp_server`, `python3 -m ard_kit.trust`,
+`python3 -m ard_kit.doctor` and `python3 -m ard_kit.recommend`. Running straight
 from a clone stays supported and needs no install at all.
 
 После установки через pipx используйте команды `ard-*`, как в Quickstart ниже.
@@ -185,7 +188,8 @@ the same code plus an agent-facing wrapper:
 | `/ard-catalogize` | Slash command: index a script directory into `ai-catalog.json` and re-verify live. |
 | `/ard-serve` | Slash command: serve a catalog, confirm via `/health`. |
 | `/ard-doctor` | Slash command: preflight the install, report the first failure with its fix. |
-| `bin/ard-registry`, `bin/ard-catalogize`, `bin/ard-mcp`, `bin/ard-verify`, `bin/ard-doctor` | Entry points added to PATH (stdlib-only, no install step). Each has a `.cmd` twin of the same name, because Windows cannot exec a `#!/bin/sh` script. |
+| `bin/ard-registry`, `bin/ard-catalogize`, `bin/ard-mcp`, `bin/ard-verify`, `bin/ard-doctor`, `bin/ard-recommend` | Entry points added to PATH (stdlib-only, no install step). Each has a `.cmd` twin of the same name, because Windows cannot exec a `#!/bin/sh` script. |
+| `bin/ard-recommend --hook qoder` | `UserPromptSubmit` hook: ranks the catalog against the prompt you just typed and injects a one-line load-list as `additionalContext`. Mount it in `.qoder/settings.json` with an absolute `--catalog`; it prints `{}` (and exits 0) when there is nothing to suggest. |
 
 Заводской MCP launcher вызывает `python -m ard_kit.mcp_server` из корня
 плагина. Требуется **Python 3.10+ под именем `python` в PATH хоста**.
@@ -469,7 +473,7 @@ host owns the process lifetime — the server exits when stdin closes.
 
 ### Wiring agent harnesses
 
-Two lanes; pick per harness, they serve the same catalog:
+Three lanes; pick per harness, they serve the same catalog:
 
 1. **MCP lane** — native tools, present in every session's tool list. Any
    MCP client runs the stdio front (`ard-mcp --catalog <absolute path to
@@ -483,9 +487,18 @@ Two lanes; pick per harness, they serve the same catalog:
    harness like any other skill. Zero prompt cost until triggered, and
    paging/filtering live server-side; the trade is that the agent must
    follow curl instructions instead of calling a tool.
+3. **Nudge lane** — the harness ranks the catalog before the model sees the
+   turn, so a relevant resource gets named without the agent asking. Qoder: a
+   `UserPromptSubmit` hook running `bin/ard-recommend --hook qoder --catalog
+   <absolute path>`. Hermes: symlink `hermes-plugin/` into `.hermes/plugins/`,
+   then `hermes plugins enable ard-recommend`; the catalog comes from
+   `ARD_CATALOG` in `.hermes/.env`. The trade is prompt tokens on every matched
+   turn, which is why it ranks only the current message, dedupes per session and
+   stays silent below the score floor.
 
-Running one catalog over both lanes is normal: skills for the agents that
-read docs, MCP for the agents that call tools.
+Running one catalog over all three lanes is normal: skills for the agents that
+read docs, MCP for the agents that call tools, the nudge for the turns where
+nobody thought to look.
 
 ## Entry shape
 
@@ -612,3 +625,10 @@ MIT.
 
 Developed and hardened in [Qoder](https://qoder.com) — from the ARD v0.91
 conformance rebuild through the ultra-review cycle.
+
+The prompt-ranked nudge (`ard_kit/recommend.py` plus its Qoder and Hermes
+adapters) adapts mechanics from
+[aidvizhhub/opencode-skill-enforcer](https://github.com/aidvizhhub/opencode-skill-enforcer)
+(MIT): rank what the agent already owns against the message it is about to
+send, then say "load this first" once per session. Reimplemented here over the
+catalog's own scorer, so it costs no model call per turn.

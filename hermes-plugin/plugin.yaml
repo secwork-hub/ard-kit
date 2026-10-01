@@ -1,0 +1,16 @@
+# Directory-plugin manifest for Hermes (`hermes_cli/plugins.py`).
+#
+# No `version:` on purpose - `ard_kit/__init__.py` is the product's only version
+# source and `selfcheck.py:check_versions` guards every carrier it knows about.
+# A fifth carrier that nothing bumps would drift on the first release.
+#
+# `kind` is stated explicitly: when it is absent, Hermes sniffs the first 8 KiB
+# of __init__.py and may classify the folder as something else entirely.
+name: ard-recommend
+kind: standalone
+description: "Ranks the ARD catalog against the current prompt and injects a one-line 'load this first' nudge before the LLM call."
+author: ameobius
+license: MIT
+homepage: https://gitlab.com/ameobius-ai/ard-kit
+provides_hooks:
+  - pre_llm_call
