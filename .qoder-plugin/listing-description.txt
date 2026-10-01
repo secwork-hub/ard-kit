@@ -4,6 +4,6 @@ The catalogizer writes ai-catalog.json from a directory: script docstrings and a
 
 Trust verdicts (ard-verify CLI, ard_verify MCP tool) screen for injection markers, invisible characters, identity/URN mismatch: VERIFIED / UNVERIFIED / SUSPECT / UNSUPPORTED, worst wins; federation drops SUSPECT peer rows.
 
-Плагин: ard-registry, /ard-catalogize, /ard-serve, /ard-doctor. Doctor проверяет MCP или HTTP, search и inspect. MCP требует Python 3.10+ (python в PATH) и ваш каталог через ARD_CATALOG. --print-mcp-config печатает конфиг с абсолютными путями.
+Плагин: скилл ard-registry, /ard-catalogize, /ard-serve, /ard-doctor и nudge-хук ard-recommend — топ каталога к текущему промпту, без сервера (Qoder UserPromptSubmit / Hermes-плагин). MCP требует Python 3.10+ (python в PATH) и ваш каталог через ARD_CATALOG.
 
 pipx install agentic-ard-kit. MIT, gitlab.com/ameobius-ai/ard-kit.
