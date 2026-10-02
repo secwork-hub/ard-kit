@@ -28,9 +28,10 @@ agent A/B is a separate experiment.
 
 Gold labels allow SEVERAL correct tools (multi-gold): a tie between two fitting
 capabilities is a pass, not an arbitrary pick. The ru group documents a measured
-cross-lingual limitation: the [a-z0-9]+ tokenizer reduces pure Cyrillic to an
-empty token set, so the scorer returns the WHOLE catalog at score 0 and the
-intended tool is not ranked. That gap is reported, NOT fixed here.
+cross-lingual gap: the tokenizer reads Cyrillic, but every fixture row is
+English, so a ru query with no latin token matches nothing and /search answers
+totalResults=0. That gap is reported, NOT fixed here -- closing it takes a
+bilingual corpus, not a scorer change.
 
 ponytail: refs.json labels were authored against the real search_catalog output,
 not predicted, and are frozen. Do NOT re-freeze expected.json to make a regression
@@ -228,8 +229,9 @@ def _print_group(name: str, rows: list[dict]) -> None:
     for kind in sorted({r["kind"] for r in rows if r.get("kind")}):
         krows = [r for r in rows if r.get("kind") == kind]
         ranked_ok = sum(1 for r in krows if r["rank"] >= 1)
-        tail = (" -- tokenizer-blind: pure Cyrillic -> empty token set -> "
-                "whole catalog at score 0" if kind == "cyrillic-blind" else "")
+        tail = (" -- corpus gap: every fixture row is English, so no token "
+                "matches and /search answers totalResults=0"
+                if kind == "corpus-gap" else "")
         print(f"  {kind} ({len(krows)}): ranked {ranked_ok}/{len(krows)}{tail}")
     for r in rows:
         rk = r["rank"] or "-"

@@ -85,6 +85,12 @@ SEEN_CAP = 40
 HOOK_BUDGET_S = 2.0
 # A query token carried by more than 1/RARITY_DIVISOR of the rows is noise.
 RARITY_DIVISOR = 4
+# A top score shared by this many rows is a coin flip, not a ranking: the
+# alphabetical tie-break picks the winner. Measured over 136 station skill rows,
+# "проверь SSL и заголовки домена" ties 9 and buries web-check-mcp on the 'w'.
+TIE_SILENCE = TOP_N
+# Nothing else cleans the temp dir, and a cron harness starts a session per tick.
+STATE_TTL_S = 7 * 86400
 
 
 def _meta(entry: dict[str, Any]) -> dict[str, Any]:
@@ -151,9 +157,9 @@ def rank_prompt(
 ) -> list[dict[str, Any]]:
     """Scored rows for one prompt, best first.
 
-    Empty list when nothing clears the evidence gate - silence is the useful
-    answer, since a nudge naming three irrelevant resources costs the agent
-    more than no nudge at all.
+    Empty list when nothing clears the evidence gate, and when the top score is a
+    TIE_SILENCE-way tie - silence is the useful answer, since a nudge naming
+    resources the scorer cannot rank apart costs the agent more than no nudge.
     """
     rows = _rows(catalog, entry_type)
     recall = [_tokens(_match_text(row)) for row in rows]
@@ -173,6 +179,11 @@ def rank_prompt(
             continue
         hits.append((score, len(qtokens & toks), row, _name(row)))
     hits.sort(key=lambda hit: (-hit[0], -hit[1], hit[3]))
+    # Equal score AND overlap leaves only the alphabetical name to pick a winner.
+    if hits:
+        top = (hits[0][0], hits[0][1])
+        if sum(1 for hit in hits if (hit[0], hit[1]) == top) >= TIE_SILENCE:
+            return []
     return [
         {
             "name": name,
@@ -233,9 +244,19 @@ def _load_seen(state_dir: Path, harness: str, session: str) -> list[str]:
     return [str(item) for item in seen] if isinstance(seen, list) else []
 
 
+def _prune_state(state_dir: Path) -> None:
+    """Age out session files: one per harness run, and nothing else sweeps them."""
+    cutoff = time.time() - STATE_TTL_S
+    for old in state_dir.iterdir():
+        with contextlib.suppress(OSError):
+            if old.stat().st_mtime < cutoff:
+                old.unlink()
+
+
 def _save_seen(state_dir: Path, harness: str, session: str, seen: list[str]) -> None:
     try:
         state_dir.mkdir(parents=True, exist_ok=True)
+        _prune_state(state_dir)
         _state_path(state_dir, harness, session).write_text(
             json.dumps({"seen": seen[-SEEN_CAP:], "ts": int(time.time())}),
             encoding="utf-8",

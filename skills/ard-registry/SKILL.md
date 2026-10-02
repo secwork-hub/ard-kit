@@ -125,7 +125,9 @@ ard-recommend --prompt "solve the turnstile captcha" --catalog ai-catalog.json
 ```
 
 Cost is prompt tokens on every matched turn, which is why it ranks only the
-current message, dedupes per session and stays silent below the score floor.
+current message, dedupes per session and stays silent when nothing shares a
+token with the prompt, or when the top score ties `TIE_SILENCE` rows and only
+the alphabetical name would break it.
 
 ## Notes
 

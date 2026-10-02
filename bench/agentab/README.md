@@ -109,18 +109,22 @@ and differ only on the negatives (A 8/9, B 9/9).
   for that query** in one step — narrower than proving no suitable capability
   exists, and on this task A usually reached the same `none` anyway.
 - **A retrieval-metric failure did NOT sink the agent — but this artifact does
-  not prove *why*.** The portable benchmark proved the scorer is cyrillic-blind
-  (ru P@1 = 0.60; on pure-Cyrillic queries the `[a-z0-9]+` tokenizer yields an
-  empty token set and the intended tool is *not ranked*). Yet both modes score
-  **ru 15/15** here. `ard_discover` does return each row's identifier **and
-  description** even at score 0, so the agent *could* read descriptions
-  semantically and recover what rank drops — **or it could simply have translated
-  the query to English first**. This run records only aggregates and the final
-  answer (no per-step `ard_discover` args, returned identifiers or scores), so the
-  frozen JSON **cannot tell the two apart**. "Descriptions recovered it" is a
-  hypothesis, not a result — publishing an external-action trace is a next step
-  below. The scorer limitation itself is real, measured in `bench/portable`, and
-  not fixed here.
+  not prove *why*.** The portable benchmark measured **ru P@1 = 0.60**, and this
+  report attributed it to an `[a-z0-9]+` tokenizer reducing Cyrillic to an empty
+  token set. **That attribution is withdrawn (0.22.0):** `_TOKEN` is `[^\W_]+`
+  and always read Cyrillic — the gap is that the fixture corpus is 100% English,
+  so a ru query overlaps nothing. Yet both modes score **ru 15/15** here. Back
+  then `ard_discover` returned each row's identifier **and description** even at
+  score 0, so the agent *could* read descriptions semantically and recover what
+  rank drops — **or it could simply have translated the query to English first**.
+  This run records only aggregates and the final answer (no per-step
+  `ard_discover` args, returned identifiers or scores), so the frozen JSON
+  **cannot tell the two apart**. "Descriptions recovered it" is a hypothesis, not
+  a result — publishing an external-action trace is a next step below. Since
+  0.22.0 the ru stopwords make that same query answer `totalResults=0`, which
+  removes the description-reading path for pure-Cyrillic queries and leaves
+  translation as the only explanation still worth testing. The corpus gap itself
+  is real, measured in `bench/portable`, and still open.
 - **Spread at temp=0 is real.** Mode A on *"validate that a file is well formed
   json"*: r0 = 4 calls / 3610 tok, r1 = 8 calls / 4298 tok, r2 = 8 calls /
   4302 tok — same model, same task, same settings. This is why the harness

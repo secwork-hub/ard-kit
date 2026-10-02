@@ -84,7 +84,9 @@ aliases and representative queries; the name is always kept as an alias and
 `mcp` as a tag. A wrongly-typed field is dropped, and a missing, unreadable,
 misshapen or orphan-keyed sidecar costs one line on stderr and never the scan —
 prose is optional, so it cannot be allowed to abort the thing carrying it. Write
-it in a language the tokenizer reads (`[a-z0-9]+`).
+it in the language your agents query in: the tokenizer reads any Unicode word,
+but the suffix folder and the stopwords cover Latin and Russian only, so another
+script matches on verbatim tokens alone.
 
 What you do not do: write metadata files, decorate your code, register an
 account, or install anything beyond the Python 3.10+ stdlib. If a tool is
@@ -112,7 +114,7 @@ spec. The original registry server code was lost in a workspace cleanup;
 | `ard_kit/mcp_server.py` | MCP stdio front over the same catalog: `ard_search` (ranked summaries), `ard_inspect` (invoke command + CLI arguments) and `ard_verify` (trust verdict) as MCP tools, so an editor mounts a command instead of being handed a URL. Stdlib only. |
 | `ard_kit/trust.py` | The verdict engine and the `ard-verify` CLI: screens an entry for injection markers, invisible characters and padded fields, checks a `trustManifest.identity` against the domain its URN claims, verifies a detached Ed25519 JWS attestation against a JWKS, and reports VERIFIED / UNVERIFIED / SUSPECT / UNSUPPORTED. Stdlib only — JWS verification uses `cryptography` when it is importable and degrades to UNSUPPORTED when it is not. |
 | `ard_kit/doctor.py` | Команда `ard-doctor` проверяет интерпретатор, CLI-обёртки, каталог, поиск и inspect через выбранный транспорт MCP или HTTP, затем selfcheck. Для MCP HTTP-сервер не нужен. Пустой каталог и нерабочий inspect дают exit 1; WARN/SKIP не входят в число успешных проверок. `--print-mcp-config` печатает конфиг подключения с абсолютными путями. Только stdlib. |
-| `ard_kit/recommend.py` | The prompt-ranked nudge: `ard-recommend` scores the catalog against the message about to be sent and prints a short load-list, reusing `registry.score_entry` so ranking matches `/search` instead of drifting from it. Dedupes per session — one resource is suggested once. `--hook qoder` speaks the UserPromptSubmit protocol instead: stdin JSON in, `hookSpecificOutput` out, silence is exactly `{}`. Never raises, exits 0 even when the catalog is missing, and caps its own runtime. Stdlib only. |
+| `ard_kit/recommend.py` | The prompt-ranked nudge: `ard-recommend` scores the catalog against the message about to be sent and prints a short load-list, reusing `registry.score_entry` so ranking matches `/search` instead of drifting from it. Dedupes per session — one resource is suggested once — and ages the session files out after `STATE_TTL_S`, since nothing else sweeps the temp dir. Goes silent when the top score ties `TIE_SILENCE` rows, where the alphabetical name is the only ranking left. `--hook qoder` speaks the UserPromptSubmit protocol instead: stdin JSON in, `hookSpecificOutput` out, silence is exactly `{}`. Never raises, exits 0 even when the catalog is missing, and caps its own runtime. Stdlib only. |
 | `hermes-plugin/` | Directory plugin for Hermes: a `pre_llm_call` hook over the same `recommend()` core, installed by symlinking the folder into `.hermes/plugins/`. Returns `{"context": ...}` or `None`, so a turn with nothing to suggest stays byte-identical. No `version:` in the manifest on purpose — `ard_kit/__init__.py` is the single version source. |
 | `selfcheck.py` | End-to-end pipeline check over a temp workspace: catalogize, ranking, schema conformance, the invoke sidecar, bearer auth, the MCP front, two-registry federation, trust verdicts and the federation screen, and declared entry points. New extraction contracts are pre-registered here as expected failures before the code that satisfies them exists. |
 | `systemd/ard-registry.service` | Unit template for running the registry as a user service. |
@@ -494,7 +496,8 @@ Three lanes; pick per harness, they serve the same catalog:
    then `hermes plugins enable ard-recommend`; the catalog comes from
    `ARD_CATALOG` in `.hermes/.env`. The trade is prompt tokens on every matched
    turn, which is why it ranks only the current message, dedupes per session and
-   stays silent below the score floor.
+   stays silent when nothing shares a token with the prompt, or when the top
+   score ties three rows and only the alphabetical name would break it.
 
 Running one catalog over all three lanes is normal: skills for the agents that
 read docs, MCP for the agents that call tools, the nudge for the turns where

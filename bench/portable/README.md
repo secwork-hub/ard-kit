@@ -53,12 +53,13 @@ reads docstrings and metadata, and there are no secrets or network endpoints.
 - **en** (15) — one per fixture tool plus two deliberately ambiguous
   **multi-gold** queries. Gold labels list *every* correct tool, so a tie between
   two fitting capabilities is a pass, not an arbitrary pick.
-- **ru** (5) — reported as their own group. `kind=cyrillic-blind` queries are
-  pure Cyrillic, which the `[a-z0-9]+` tokenizer reduces to an **empty token
-  set**: the scorer then returns the whole catalog at score 0 and the intended
-  tool is **not** ranked. `kind=latin-rescue` queries carry a latin/acronym token
-  (`csv`, `json`, `pdf`) that survives and rescues the right tool. This contrast
-  is the honest headline finding — **measured, not fixed here**.
+- **ru** (5) — reported as their own group. `kind=corpus-gap` queries are pure
+  Cyrillic: the tokenizer reads them, but **no fixture row holds Cyrillic**, so
+  every score is 0 and `/search` answers `totalResults=0` — an honest "no such
+  capability", not the intended tool. `kind=latin-match` queries carry a
+  latin/acronym token (`csv`, `json`, `pdf`) that does overlap the English corpus
+  and rescues the right tool. The gap is the fixture corpus — **measured, and it
+  takes a bilingual corpus to close, not a scorer change**.
 - **negative** (3) — capabilities the corpus does not have. A correct scorer
   returns empty (`totalResults=0`): it can say "no such capability".
 
@@ -70,7 +71,7 @@ whatever domain the corpus is catalogized under.
 | group | P@1 | P@5 | MRR | notes |
 |-------|-----|-----|-----|-------|
 | en | 1.00 | 1.00 | 1.000 | not-found 0/15 |
-| ru | 0.60 | 0.60 | 0.600 | cyrillic-blind 0/2 ranked, latin-rescue 3/3 |
+| ru | 0.60 | 0.60 | 0.600 | corpus-gap 0/2 ranked, latin-match 3/3 |
 | negative | — | — | — | correctly-empty 3/3 |
 
 The authoritative `digest`, `catalogSha` and `codeSha` live in `expected.json`.

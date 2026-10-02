@@ -3,8 +3,8 @@
   "domain": "bench.local",
   "pageSize": 20,
   "catalogSha": "395eb6372cea865141b67f984b8f44ae6cb793527540ae282c832d64210544ed",
-  "codeSha": "15ece10d969d31470d4da21c74da10ce606e8240aea9ebe734dcdc843303149e",
-  "digest": "45204a4d1f92c3681b6fd9abb273b7c7de671b7842214f1c6ef330e965dba918",
+  "codeSha": "a54c107e65a910f3ccc0d8bab033626af242282e58a3560bafd5a3b5ca36a629",
+  "digest": "0363a8a4f71c5fdf12166dd3c89628c295f1f2025eabe73504c3835d7ffba971",
   "outcomes": [
     {
       "group": "en",
@@ -206,66 +206,66 @@
     {
       "group": "ru",
       "q": "подсчитать слова и строки в файле",
-      "kind": "cyrillic-blind",
+      "kind": "corpus-gap",
       "gold": [
         "script:scripts:word_count"
       ],
       "rank": 0,
       "matched": 0,
-      "total": 13,
-      "bytes": 10587,
+      "total": 0,
+      "bytes": 118,
       "top": null
     },
     {
       "group": "ru",
       "q": "погода и прогноз в городе",
-      "kind": "cyrillic-blind",
+      "kind": "corpus-gap",
       "gold": [
         "mcp:weather-lookup"
       ],
       "rank": 0,
       "matched": 0,
-      "total": 13,
-      "bytes": 10572,
+      "total": 0,
+      "bytes": 103,
       "top": null
     },
     {
       "group": "ru",
       "q": "конвертировать csv в json",
-      "kind": "latin-rescue",
+      "kind": "latin-match",
       "gold": [
         "script:scripts:csv_to_json"
       ],
       "rank": 1,
       "matched": 2,
       "total": 2,
-      "bytes": 1690,
+      "bytes": 1689,
       "top": "script:scripts:csv_to_json"
     },
     {
       "group": "ru",
       "q": "валидировать json файл",
-      "kind": "latin-rescue",
+      "kind": "latin-match",
       "gold": [
         "script:scripts:json_validate"
       ],
       "rank": 1,
       "matched": 2,
       "total": 2,
-      "bytes": 1689,
+      "bytes": 1687,
       "top": "script:scripts:json_validate"
     },
     {
       "group": "ru",
       "q": "извлечь текст из pdf",
-      "kind": "latin-rescue",
+      "kind": "latin-match",
       "gold": [
         "skill:skills:pdf-extract"
       ],
       "rank": 1,
       "matched": 1,
       "total": 1,
-      "bytes": 860,
+      "bytes": 859,
       "top": "skill:skills:pdf-extract"
     },
     {

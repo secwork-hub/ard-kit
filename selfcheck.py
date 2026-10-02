@@ -922,16 +922,17 @@ def check_robust_catalog() -> None:
 def check_unicode_tokens() -> None:
     """A non-ASCII query must tokenize, not fold to an empty set.
 
-    _TOKEN was [a-z0-9]+, so search_catalog on a Cyrillic query scored every
-    entry 0 - the A/B pilot's one measured failure ("cyrillic-blind"), root at
-    registry.py's _TOKEN. Widened to Unicode word chars; guard both halves: the
+    _TOKEN was [a-z0-9]+, so a Cyrillic query folded to set() and, with an empty
+    token set, search_catalog skipped the score filter and returned the WHOLE
+    catalog at score 0. Widened to Unicode word chars; guard both halves: the
     non-ASCII query now matches, and the ASCII ranking stays byte-unchanged.
 
     Ceiling (locked by the asserts below): this widens tokenization, it is NOT
-    cross-lingual search. Matching stays a literal token intersection and
-    _fold/_STOPWORDS remain English-only, so a Cyrillic query never matches an
-    English card, a mixed query matches only on its shared ASCII token, and
-    RU->RU needs the exact inflected form (no per-script stemming).
+    cross-lingual search. Matching stays a literal token intersection and _fold
+    strips Latin suffixes only, so a Cyrillic query never matches an English
+    card, a mixed query matches only on its shared ASCII token, and RU->RU needs
+    the exact inflected form (no per-script stemming). _STOPWORDS does carry 26
+    ru function words: they change what a ru query SCORES, not what it MATCHES.
     """
     sys.path.insert(0, str(HERE))
     from ard_kit.registry import _tokens, search_catalog
@@ -1001,6 +1002,8 @@ def check_recommend() -> str:
     with any card gets silence rather than a best-effort guess, and a token most
     of the catalog carries is dropped by the rarity filter - except when the
     prompt is made only of those, which falls back to them instead of going mute.
+    A top score shared by TIE_SILENCE rows is silence too: with score and overlap
+    equal, only the alphabetical name would pick a winner.
     """
     sys.path.insert(0, str(HERE))
     from ard_kit import recommend as rec
@@ -1059,6 +1062,21 @@ def check_recommend() -> str:
     assert "podcast-outline" not in [hit["name"] for hit in hits], hits
     # Silence, not a best-effort guess, when no card shares a token.
     assert rec.rank_prompt(catalog, "вычисли определитель матрицы") == []
+    # ...nor when the top score is a tie the scorer cannot rank apart. Measured
+    # over 136 station skill rows, "проверь SSL и заголовки домена" tied 9 rows
+    # and the alphabetical tie-break buried web-check-mcp behind the 'w' rows.
+    tie_entries = [
+        card("aaa-solver", "solve a captcha with a vision model"),
+        card("bbb-solver", "solve a captcha headlessly"),
+        card("ccc-solver", "solve a captcha offline"),
+        card("ddd-garden", "unrelated gardening text"),
+    ]
+    tied = rec.rank_prompt({"entries": tie_entries}, "solve captcha")
+    assert tied == [], tied
+    # Below TIE_SILENCE the same prompt still gets its nudge, so the gate is a
+    # tie-breaker and not a volume dial.
+    two = rec.rank_prompt({"entries": tie_entries[:2]}, "solve captcha")
+    assert [hit["name"] for hit in two] == ["aaa-solver", "bbb-solver"], two
     assert "skill_view(name)" in rec.render(hits, "hermes")
     assert "Read each one before you run it" in rec.render(hits, "cli")
 
@@ -1086,6 +1104,16 @@ def check_recommend() -> str:
             )
             # A missing catalog costs the nudge, never the turn.
             assert rec.recommend(prompt, Path(td) / "nope.json", "s3", state_dir=state) == ""
+            # Session files age out on their own: nothing else sweeps the dir,
+            # and a cron harness starts a fresh session per tick.
+            stale, fresh = state / "stale.json", state / "fresh.json"
+            for f in (stale, fresh):
+                f.write_text("{}", encoding="utf-8")
+            os.utime(stale, (0, 0))
+            rec._prune_state(state)
+            assert not stale.exists() and fresh.exists(), sorted(
+                p.name for p in state.iterdir()
+            )
 
             # The hook speaks Qoder's strict stdout schema; silence is exactly {}.
             def hook(payload: dict) -> dict:

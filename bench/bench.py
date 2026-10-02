@@ -57,8 +57,11 @@ PAGE = 20                                             # depth we rank / compute 
 LANES = ("tool", "mcp")                               # reporting order
 CARD_KEY = "mcp:"                                     # gold prefix for a server card
 
+# ponytail: an ASCII subset of registry._TOKEN, deliberately NOT a mirror of it.
+# Every query below is English, so the narrower pattern is byte-identical here;
+# adding a non-English query means importing registry._tokens, not growing this.
 _TOKEN = re.compile(r"[a-z0-9]+")
-_STOP = frozenset("a an and for of on the to with".split())   # mirrors registry.py
+_STOP = frozenset("a an and for of on the to with".split())
 
 
 def _tool_key(path: str) -> str:

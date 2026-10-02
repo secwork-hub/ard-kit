@@ -178,9 +178,10 @@ dropped, not coerced - a list in `description` would otherwise be serialized
 into the one field the scorer reads hardest. A missing, unreadable, misshapen or
 orphan-keyed sidecar costs at most one stderr line each and never the scan,
 because prose is optional by definition and must not be able to abort the thing
-carrying it. Prose also has to be in a language the tokenizer reads:
-`_TOKEN` is `[a-z0-9]+`, so a Cyrillic description is invisible to search
-however accurate it is.
+carrying it. Prose should be in the language the queries are in: `_TOKEN` is
+`[^\W_]+` and reads any Unicode word, but `_fold` strips Latin suffixes only and
+`_STOPWORDS` covers en and ru, so a description in another script still matches
+queries on verbatim tokens alone.
 
 **A docstring section header counts at a line start or after a sentence end,
 and its capture drops path words.** `_extract_keywords` mines `Usage:`,
@@ -750,6 +751,22 @@ expected.
   turn. Runtime is capped by a `SIGALRM` budget (`HOOK_BUDGET_S`, 2.0 s) on
   POSIX; Windows has no in-process cap and leans on the harness's own hook
   timeout.
+- The nudge grew two gates in 0.22.0, both measured on the 136-row station
+  catalog rather than argued from symmetry. `TIE_SILENCE`, bound to `TOP_N`,
+  drops the whole suggestion when that many rows share the top
+  `(score, overlap)` pair: the ranking left at that point is the alphabetical
+  name, and a confident wrong resource costs more than silence. The ru half of
+  `_STOPWORDS` is the other half of the same fix - "проверь SSL и заголовки
+  домена" tied nine rows on the preposition "и" alone, which put
+  `web-check-mcp` ninth against three slots, and "найди где утекают ключи в
+  репо" tied two on "в", a function word outranking every content token in its
+  own query. Dropping them takes the first to a four-way tie on {ssl} and the
+  second to no match at all. `/search` gains a smaller pile rather than a
+  better rank, 19 candidates down to 6 on the first query with the right entry
+  first either way, which is why the tie gate lives in the nudge and the
+  stopwords live in the scorer. `STATE_TTL_S` (7 d) ages session files out on
+  save; nothing else sweeps that directory and a cron harness opens one
+  session per tick, so the files only ever accumulated.
 
 ## Not doing
 

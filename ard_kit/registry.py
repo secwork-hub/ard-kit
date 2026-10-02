@@ -85,11 +85,21 @@ from ard_kit.catalogize import guard_posix_paths
 
 # ponytail: Unicode word chars minus '_'. Byte-identical to the old [a-z0-9]+ on
 # pre-lowered ASCII, but a Cyrillic/Greek/CJK query or description now tokenizes
-# instead of folding to set(). Ceiling: _STOPWORDS/_fold stay English-only, so
-# non-ASCII function words pass through unfolded; upgrade path is a per-script
-# stopword set, not embeddings (ULTRA_PLAN_V9 "Отложено").
+# instead of folding to set(). Ceiling: _fold stays a Latin-suffix folder and
+# ru is the one non-English script with stopwords; any other script still passes
+# its function words through unfolded. Next step is a per-script stopword set,
+# not embeddings (ULTRA_PLAN_V9 "Отложено").
 _TOKEN = re.compile(r"[^\W_]+")
-_STOPWORDS = frozenset("a an and for of on the to with".split())
+# The ru half earns its place by measurement, not by symmetry: over 136 station
+# skill rows "проверь SSL и заголовки домена" tied 9 rows on the preposition "и"
+# alone, and "найди где утекают ключи в репо" tied 2 on "в" -- a function word
+# outranking every content token in the query. Dropping them takes the first to
+# tie=4 on {ssl} and the second to no match at all.
+_STOPWORDS = frozenset(
+    "a an and for of on the to with "
+    "в во и на с со по из для что как где чем не к у о от до за то же "
+    "это его её их".split()
+)
 
 
 def _fold(t: str) -> str:
