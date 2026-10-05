@@ -1062,6 +1062,15 @@ def check_recommend() -> str:
     assert "podcast-outline" not in [hit["name"] for hit in hits], hits
     # Silence, not a best-effort guess, when no card shares a token.
     assert rec.rank_prompt(catalog, "вычисли определитель матрицы") == []
+    # A lone shared token on a prompt that said more is noise, not intent:
+    # measured live, this exact prompt nudged zai-mcp-tools off the word
+    # "чтение" alone (score 0.048, overlap 1).
+    lone = card("page-reader", "чтение страниц в markdown")
+    noisy = "тут стоит только чтение сообщений но не ответы"
+    assert rec.rank_prompt({"entries": [lone]}, noisy) == []
+    # ...but the same single token IS the intent when the prompt is focused:
+    # one hit over two rare tokens scores 2/2/10.5, above SINGLE_HIT_FLOOR.
+    assert [h["name"] for h in rec.rank_prompt({"entries": [lone]}, "чтение вообще")] == ["page-reader"]
     # ...nor when the top score is a tie the scorer cannot rank apart. Measured
     # over 136 station skill rows, "проверь SSL и заголовки домена" tied 9 rows
     # and the alphabetical tie-break buried web-check-mcp behind the 'w' rows.

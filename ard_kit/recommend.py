@@ -89,6 +89,14 @@ RARITY_DIVISOR = 4
 # alphabetical tie-break picks the winner. Measured over 136 station skill rows,
 # "проверь SSL и заголовки домена" ties 9 and buries web-check-mcp on the 'w'.
 TIE_SILENCE = TOP_N
+# One shared token is evidence of intent only when the prompt said almost
+# nothing else. On a multi-token prompt a single accidental word is noise:
+# measured live, "тут стоит только чтение сообщений но не ответы" nudged
+# zai-mcp-tools off the word "чтение" alone at score 0.048 / overlap 1. A
+# single description-field (weight 2.0) hit scores 2/len(qtokens)/10.5, so
+# 0.08 keeps single-token nudges for focused prompts (len(qtokens) <= 2)
+# and silences them once the prompt carries >= 3 rare tokens.
+SINGLE_HIT_FLOOR = 0.08
 # Nothing else cleans the temp dir, and a cron harness starts a session per tick.
 STATE_TTL_S = 7 * 86400
 
@@ -177,7 +185,13 @@ def rank_prompt(
         # when the operator wrote the most.
         if score <= 0:
             continue
-        hits.append((score, len(qtokens & toks), row, _name(row)))
+        overlap_n = len(qtokens & toks)
+        # Lone-token gate: see SINGLE_HIT_FLOOR. Two shared rare tokens are
+        # intent whatever the prompt length; one is intent only when the
+        # prompt was focused enough for that token to score high.
+        if overlap_n < 2 and score < SINGLE_HIT_FLOOR:
+            continue
+        hits.append((score, overlap_n, row, _name(row)))
     hits.sort(key=lambda hit: (-hit[0], -hit[1], hit[3]))
     # Equal score AND overlap leaves only the alphabetical name to pick a winner.
     if hits:
