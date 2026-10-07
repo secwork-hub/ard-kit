@@ -97,6 +97,15 @@ TIE_SILENCE = TOP_N
 # 0.08 keeps single-token nudges for focused prompts (len(qtokens) <= 2)
 # and silences them once the prompt carries >= 3 rare tokens.
 SINGLE_HIT_FLOOR = 0.08
+# The score floor alone leaks: one generic word repeated across two weighed
+# fields (description + representativeQueries) stacks 2.0+1.5 and clears
+# 0.08 even at len(qtokens) == 3 — measured live, "ARD-подбор пофикси"
+# nudged mcp-pick off the word "подбор" alone at score 0.1111 / overlap 1.
+# The intent of the floor is a length gate, so gate on the length directly:
+# past two rare prompt tokens a lone shared token never nudges, whatever it
+# scores. MAX_SINGLE_HIT_QLEN is the largest prompt size (in rare tokens) a
+# one-token match may still speak for.
+MAX_SINGLE_HIT_QLEN = 2
 # Nothing else cleans the temp dir, and a cron harness starts a session per tick.
 STATE_TTL_S = 7 * 86400
 
@@ -186,10 +195,14 @@ def rank_prompt(
         if score <= 0:
             continue
         overlap_n = len(qtokens & toks)
-        # Lone-token gate: see SINGLE_HIT_FLOOR. Two shared rare tokens are
-        # intent whatever the prompt length; one is intent only when the
-        # prompt was focused enough for that token to score high.
-        if overlap_n < 2 and score < SINGLE_HIT_FLOOR:
+        # Lone-token gate: see SINGLE_HIT_FLOOR and MAX_SINGLE_HIT_QLEN. Two
+        # shared rare tokens are intent whatever the prompt length; one is
+        # intent only on a focused prompt, and the length half of that gate
+        # is checked directly because a repeated word stacks field weights
+        # past the score floor.
+        if overlap_n < 2 and (
+            len(qtokens) > MAX_SINGLE_HIT_QLEN or score < SINGLE_HIT_FLOOR
+        ):
             continue
         hits.append((score, overlap_n, row, _name(row)))
     hits.sort(key=lambda hit: (-hit[0], -hit[1], hit[3]))

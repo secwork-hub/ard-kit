@@ -1071,6 +1071,17 @@ def check_recommend() -> str:
     # ...but the same single token IS the intent when the prompt is focused:
     # one hit over two rare tokens scores 2/2/10.5, above SINGLE_HIT_FLOOR.
     assert [h["name"] for h in rec.rank_prompt({"entries": [lone]}, "чтение вообще")] == ["page-reader"]
+    # The score floor alone leaked: one generic word repeated across two
+    # weighed fields (description + representativeQueries) stacks 2.0+1.5 and
+    # cleared SINGLE_HIT_FLOOR at len(qtokens) == 3 — measured live, the
+    # prompt "ARD-подбор пофикси" nudged mcp-pick off "подбор" alone
+    # (score 0.1111, overlap 1). Past MAX_SINGLE_HIT_QLEN rare tokens a lone
+    # hit stays silent whatever it scores.
+    dup = card("word-picker", "подбор инструмента по задаче")
+    dup["representativeQueries"] = "подбор mcp"
+    assert rec.rank_prompt({"entries": [dup]}, "ард подбор пофикси") == []
+    # ...while two shared rare tokens still speak at any prompt length.
+    assert [h["name"] for h in rec.rank_prompt({"entries": [dup]}, "ард подбор инструмента")] == ["word-picker"]
     # ...nor when the top score is a tie the scorer cannot rank apart. Measured
     # over 136 station skill rows, "проверь SSL и заголовки домена" tied 9 rows
     # and the alphabetical tie-break buried web-check-mcp behind the 'w' rows.
