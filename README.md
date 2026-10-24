@@ -1,5 +1,10 @@
 # ard-kit
 
+<!-- badges:start -->
+[![Featured on Twelve Tools](https://twelve.tools/badge0-white.svg)](https://twelve.tools)
+<!-- badges:end -->
+
+
 An agent should hold a catalog, not the whole workshop. It looks up the one
 tool a task needs instead of hauling every manual up front.
 
