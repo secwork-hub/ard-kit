@@ -1,9 +1,25 @@
+![ard-kit — Local tools. One discovery layer.](assets/brand/readme-cover.svg)
+
 # ard-kit
+
+**Local tools. One discovery layer.**
+
+Build an [Agentic Resource Discovery (ARD)](https://agenticresourcediscovery.org/)
+catalog from scripts, package entry points, Skills and MCP configs. Search and
+inspect the same catalog over HTTP or MCP. Python 3.10+ standard library;
+optional `cryptography` enables Ed25519 verification.
+
+[Install](#install) · [Quickstart](#quickstart) · [MCP front](#mcp-front) · [Trust verdicts](#trust-verdicts)
+
+**Checks:** run `python3 selfcheck.py` from the repository root before pushing.
+Discovery describes a capability; invocation stays with the resource's own
+mechanism. A trust verdict is not a sandbox or a guarantee that a tool is safe.
 
 <!-- badges:start -->
 [![Featured on Twelve Tools](https://twelve.tools/badge0-white.svg)](https://twelve.tools)
 <!-- badges:end -->
 
+## Discovery model
 
 An agent should hold a catalog, not the whole workshop. It looks up the one
 tool a task needs instead of hauling every manual up front.
