@@ -24,6 +24,10 @@ stages: [check]
 selfcheck:
   stage: check
   image: python:3.11
+  # Квота shared runners в namespace исчерпана: без тега джоба уходит на
+  # shared runner и падает с ci_quota_exceeded, не стартовав ни разу.
+  # Своя станция (тег station) держит джобу.
+  tags: [station]
   script:
     - python3 selfcheck.py
     # The run above is stdlib-only, so check_trust() takes its designed-
