@@ -656,3 +656,9 @@ adapters) adapts mechanics from
 (MIT): rank what the agent already owns against the message it is about to
 send, then say "load this first" once per session. Reimplemented here over the
 catalog's own scorer, so it costs no model call per turn.
+
+## Related Zero-Dependency Tools
+
+- [mcp-budget](https://github.com/secwork-hub/mcp-budget) — Zero-dependency Rust CLI & GitHub Action auditing MCP, Skills, and Rules token budgets (`--format github`, `--format html`, redacted secret checks).
+- [audio-pack-qc](https://github.com/secwork-hub/audio-pack-qc) — Zero-dependency Rust CLI & GitHub Action for offline WAV BS.1770-4 LUFS, true peak & cover release pack QC.
+- [anti-slop-kit](https://github.com/secwork-hub/anti-slop-kit) — Controlled-language writing skills & deterministic prose linters.
